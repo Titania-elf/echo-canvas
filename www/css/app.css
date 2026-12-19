@@ -2783,3 +2783,240 @@ button {
     gap: 8px;
   }
 }
+
+/* 成图区右上角按钮组 & 画册详情复制提示词 */
+.stage-top-actions {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  z-index: 6;
+}
+.stage-action-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(23, 25, 35, 0.56);
+  color: #fff;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+.stage-action-icon svg {
+  width: 16px;
+  height: 16px;
+}
+.stage-action-icon:hover {
+  background: rgba(23, 25, 35, 0.78);
+}
+.stage-action-icon:active {
+  transform: scale(0.92);
+}
+
+.viewer-prompt-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.viewer-prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.viewer-prompt-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.viewer-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+.viewer-copy-btn:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.viewer-copy-btn:active {
+  transform: scale(0.96);
+}
+
+/* ==================== Discord 一键分享 & Webhook 配置 ==================== */
+.settings-tabs.four-tabs {
+  grid-template-columns: repeat(5, 1fr);
+}
+.settings-tabs .stab {
+  font-size: 12px;
+  padding: 7px 4px;
+  white-space: nowrap;
+}
+
+.viewer-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.viewer-dc-btn {
+  padding: 5px 11px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+.viewer-dc-btn:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.viewer-dc-btn:active {
+  transform: scale(0.96);
+}
+
+.dc-share-sheet {
+  max-width: 460px;
+}
+.dc-share-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.dc-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.dc-preview-row img {
+  width: 58px;
+  height: 58px;
+  border-radius: 10px;
+  object-fit: cover;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  flex-shrink: 0;
+}
+.dc-preview-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.dc-preview-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dc-preview-meta {
+  font-size: 12px;
+  color: var(--faint);
+}
+.dc-toggle-row {
+  padding-top: 12px;
+}
+
+.dc-channel-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dc-channel-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.dc-channel-btn {
+  padding: 7px 12px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--surface-soft);
+  border: 1px solid transparent;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.dc-channel-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-border);
+  font-weight: 600;
+}
+
+.dc-no-webhook-tip {
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--surface-soft);
+  padding: 10px 12px;
+  border-radius: 10px;
+  line-height: 1.5;
+}
+.dc-link-btn {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.dc-share-foot {
+  display: grid;
+  grid-template-columns: 1fr 1.35fr;
+  gap: 10px;
+}
+.dc-share-foot.single-action {
+  grid-template-columns: 1fr;
+}
+
+.dc-webhook-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.dc-webhook-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+}
+.dc-webhook-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dc-webhook-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.dc-webhook-url {
+  font-size: 11px;
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dc-webhook-del {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--danger);
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--danger-soft);
+}

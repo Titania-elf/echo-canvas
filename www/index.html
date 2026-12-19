@@ -83,9 +83,17 @@
         <section class="tab-panel active d-studio-panel" id="tab-studio">
           <div class="d-canvas-col">
             <div class="d-art-stage" id="studio-result-card">
-              <button class="stage-save-icon" id="btn-result-save" title="保存到手机相册" aria-label="保存到手机相册" style="display:none;">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              </button>
+              <div class="stage-top-actions" id="stage-top-actions" style="display:none;">
+                <button class="stage-action-icon" id="btn-result-copy-prompt" type="button" title="复制提示词" aria-label="复制提示词">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                </button>
+                <button class="stage-action-icon" id="btn-result-share-dc" type="button" title="分享到 Discord" aria-label="分享到 Discord">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M20.317 4.37a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
+                </button>
+                <button class="stage-action-icon" id="btn-result-save" type="button" title="保存到手机相册" aria-label="保存到手机相册">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                </button>
+              </div>
               <div class="stage-empty" id="stage-empty">
                 <div class="stage-empty-mark">✦</div>
                 <div class="stage-empty-title">准备就绪，写下画面即可开始绘制</div>
@@ -385,6 +393,7 @@
         <button class="stab" data-stab="nai">NovelAI</button>
         <button class="stab" data-stab="comfy">ComfyUI</button>
         <button class="stab" data-stab="sites">图站</button>
+        <button class="stab" data-stab="discord">Discord</button>
       </div>
       <div class="modal-body">
         <!-- 视觉反推设置 -->
@@ -534,6 +543,25 @@
             </div>
           </div>
         </div>
+
+        <!-- Discord 一键直发 Webhook 配置 -->
+        <div class="stab-panel" id="stab-discord">
+          <div class="field-group">
+            <label class="field-label">已保存的 DC 频道 Webhook</label>
+            <div class="dc-webhook-list" id="dc-webhook-list"></div>
+          </div>
+          <div class="field-group">
+            <label class="field-label">新增频道</label>
+            <input type="text" id="input-dc-name" class="input" placeholder="频道名称，如 晒图频道 / OC 存档" />
+          </div>
+          <div class="field-group">
+            <div class="input-action-row">
+              <input type="text" id="input-dc-url" class="input" placeholder="粘贴 https://discord.com/api/webhooks/..." />
+              <button type="button" class="btn-soft sm" id="btn-dc-add-webhook">添加</button>
+            </div>
+            <div class="hint-text">在 Discord 频道设置 → 整合 → Webhook 中新建并复制链接。不填也可直接用手机系统分享发到 DC。</div>
+          </div>
+        </div>
       </div>
       <div class="modal-foot">
         <button class="btn-primary full" id="btn-save-settings">保存全部设置</button>
@@ -616,19 +644,75 @@
     <div class="modal-sheet viewer-sheet no-bar">
       <div class="modal-head">
         <h3 id="viewer-title">作品详情</h3>
-        <button class="icon-btn sm" data-close="modal-viewer">✕</button>
+        <div class="viewer-head-actions">
+          <button class="viewer-dc-btn" id="btn-viewer-share-dc" type="button">分享到 DC</button>
+          <button class="icon-btn sm" data-close="modal-viewer">✕</button>
+        </div>
       </div>
       <div class="modal-body">
         <div class="viewer-img-box">
           <img id="viewer-img" alt="作品大图" />
         </div>
         <div class="viewer-meta" id="viewer-meta"></div>
-        <div class="viewer-prompt" id="viewer-prompt"></div>
+        <div class="viewer-prompt-box">
+          <div class="viewer-prompt-head">
+            <span class="viewer-prompt-label">完整提示词</span>
+            <button class="viewer-copy-btn" id="btn-viewer-copy-prompt" type="button">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>复制提示词</span>
+            </button>
+          </div>
+          <div class="viewer-prompt" id="viewer-prompt"></div>
+        </div>
       </div>
       <div class="modal-foot viewer-foot">
         <button class="btn-danger-ghost" id="btn-viewer-delete">删除</button>
         <button class="btn-soft" id="btn-viewer-save">存到相册</button>
         <button class="btn-primary" id="btn-viewer-reuse">复用参数</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：一键分享到 Discord -->
+  <div class="modal-backdrop" id="modal-discord-share" style="display:none;">
+    <div class="modal-sheet dc-share-sheet no-bar">
+      <div class="modal-head">
+        <h3>分享到 Discord</h3>
+        <button class="icon-btn sm" data-close="modal-discord-share">✕</button>
+      </div>
+      <div class="modal-body dc-share-body">
+        <div class="dc-preview-row">
+          <img id="dc-share-thumb" alt="待分享图片" />
+          <div class="dc-preview-info">
+            <div class="dc-preview-title" id="dc-share-title">当前作品</div>
+            <div class="dc-preview-meta" id="dc-share-meta"></div>
+          </div>
+        </div>
+
+        <div class="sf-toggle-row dc-toggle-row">
+          <div>
+            <div class="sf-toggle-title">附带提示词</div>
+            <div class="sf-toggle-sub">开启后以代码块形式随图片发送</div>
+          </div>
+          <label class="sf-switch">
+            <input type="checkbox" id="dc-include-prompt" checked />
+            <span class="sf-switch-track"></span>
+          </label>
+        </div>
+
+        <div class="dc-channel-section" id="dc-channel-section" style="display:none;">
+          <div class="sf-label">发送到频道</div>
+          <div class="dc-channel-list" id="dc-channel-list"></div>
+        </div>
+
+        <div class="dc-no-webhook-tip" id="dc-no-webhook-tip" style="display:none;">
+          <span>尚未配置频道 Webhook，可直接用系统分享，或</span>
+          <button type="button" class="dc-link-btn" id="btn-dc-goto-settings">前往配置一键直发</button>
+        </div>
+      </div>
+      <div class="modal-foot dc-share-foot" id="dc-share-foot">
+        <button class="btn-soft" id="btn-dc-system-share" type="button">系统分享</button>
+        <button class="btn-primary" id="btn-dc-webhook-send" type="button">一键发送到 DC</button>
       </div>
     </div>
   </div>

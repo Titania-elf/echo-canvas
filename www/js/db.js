@@ -163,4 +163,9 @@ export const DEFAULT_SETTINGS = {
     pixivMirror: 'i.pixiv.re',
     pixivApiProxy: '',
   },
+  discord: {
+    webhooks: [],
+    lastWebhookId: '',
+    includePrompt: true,
+  },
 };

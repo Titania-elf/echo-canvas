@@ -1,5 +1,5 @@
 import { db, DEFAULT_SETTINGS } from './db.js';
-import { compressImageFile, saveImageToSystemGallery, isNativeAndroid } from './native-bridge.js';
+import { compressImageFile, saveImageToSystemGallery, isNativeAndroid, shareImageToDiscordWebhook, shareImageViaSystem, formatDiscordPromptBlock } from './native-bridge.js';
 import { reversePromptImage, fetchVisionModels } from './vision.js';
 import { generateWithNAI } from './engine-nai.js';
 import { generateWithComfyUI, syncComfyEnvironment, fetchComfyLoras, fetchComfyLoraFolders, fetchLoraManagerRecipes, normalizeComfyApiWorkflow, normalizeFolderPath } from './engine-comfy.js';
@@ -26,6 +26,8 @@ const state = {
   editingOutfits: [],
   lastResult: null,
   viewingArtId: null,
+  sharingArt: null,
+  selectedDcWebhookId: '',
   isGenerating: false,
 
   // Phase 2: Sites state
@@ -782,8 +784,106 @@ function openViewerModal(artId) {
   $('modal-viewer').style.display = 'flex';
 }
 
+function ensureDiscordSettings() {
+  if (!state.settings.discord || typeof state.settings.discord !== 'object') {
+    state.settings.discord = { webhooks: [], lastWebhookId: '', includePrompt: true };
+  }
+  if (!Array.isArray(state.settings.discord.webhooks)) state.settings.discord.webhooks = [];
+  return state.settings.discord;
+}
+
+function renderDiscordWebhooksSettings() {
+  const listEl = $('dc-webhook-list');
+  if (!listEl) return;
+  const dc = ensureDiscordSettings();
+  if (!dc.webhooks.length) {
+    listEl.innerHTML = `<div class="hint-text">暂未添加频道 Webhook。</div>`;
+    return;
+  }
+  listEl.innerHTML = dc.webhooks.map((wh) => `
+    <div class="dc-webhook-item">
+      <div class="dc-webhook-info">
+        <div class="dc-webhook-name">${escapeHtml(wh.name)}</div>
+        <div class="dc-webhook-url">${escapeHtml(wh.url.replace(/(webhooks\/\d+\/).+/, '$1••••••'))}</div>
+      </div>
+      <button type="button" class="dc-webhook-del" data-del-wh="${escapeHtml(wh.id)}">移除</button>
+    </div>
+  `).join('');
+  listEl.querySelectorAll('[data-del-wh]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      dc.webhooks = dc.webhooks.filter((w) => w.id !== btn.dataset.delWh);
+      if (dc.lastWebhookId === btn.dataset.delWh) dc.lastWebhookId = dc.webhooks[0]?.id || '';
+      await persistSettings();
+      renderDiscordWebhooksSettings();
+      showToast('已移除该频道 Webhook');
+    });
+  });
+}
+
+function renderDiscordShareChannels() {
+  const dc = ensureDiscordSettings();
+  const sec = $('dc-channel-section');
+  const tip = $('dc-no-webhook-tip');
+  const list = $('dc-channel-list');
+  const sendBtn = $('btn-dc-webhook-send');
+  const foot = $('dc-share-foot');
+  const sysBtn = $('btn-dc-system-share');
+
+  if (!dc.webhooks.length) {
+    sec.style.display = 'none';
+    tip.style.display = 'block';
+    sendBtn.style.display = 'none';
+    foot.classList.add('single-action');
+    sysBtn.className = 'btn-primary';
+    sysBtn.textContent = '呼出系统分享（选 Discord）';
+    return;
+  }
+
+  sec.style.display = 'flex';
+  tip.style.display = 'none';
+  sendBtn.style.display = 'inline-flex';
+  foot.classList.remove('single-action');
+  sysBtn.className = 'btn-soft';
+  sysBtn.textContent = '系统分享';
+
+  if (!dc.webhooks.some((w) => w.id === state.selectedDcWebhookId)) {
+    state.selectedDcWebhookId = dc.webhooks.some((w) => w.id === dc.lastWebhookId)
+      ? dc.lastWebhookId
+      : dc.webhooks[0].id;
+  }
+
+  list.innerHTML = dc.webhooks.map((wh) => `
+    <button type="button" class="dc-channel-btn ${wh.id === state.selectedDcWebhookId ? 'active' : ''}" data-wh-id="${escapeHtml(wh.id)}">
+      # ${escapeHtml(wh.name)}
+    </button>
+  `).join('');
+  list.querySelectorAll('.dc-channel-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.selectedDcWebhookId = btn.dataset.whId;
+      dc.lastWebhookId = state.selectedDcWebhookId;
+      persistSettings();
+      renderDiscordShareChannels();
+    });
+  });
+}
+
+function openDiscordShareModal(art) {
+  if (!art || !art.imageDataUrl) {
+    showToast('当前没有可分享的图片');
+    return;
+  }
+  const dc = ensureDiscordSettings();
+  state.sharingArt = art;
+  $('dc-share-thumb').src = art.imageDataUrl;
+  $('dc-share-title').textContent = art.ocName ? `${art.ocName} · 作品` : '当前生成作品';
+  $('dc-share-meta').textContent = `${art.width || ''}×${art.height || ''} · ${art.engine === 'comfy' ? 'ComfyUI' : 'NovelAI'}`;
+  $('dc-include-prompt').checked = dc.includePrompt !== false;
+  renderDiscordShareChannels();
+  $('modal-discord-share').style.display = 'flex';
+}
 /* ==================== 设置弹窗 ==================== */
 function openSettingsModal(defaultSubTab = 'vision') {
+  renderDiscordWebhooksSettings();
   const s = state.settings;
   $('set-vision-url').value = s.vision.baseUrl || '';
   $('set-vision-key').value = s.vision.apiKey || '';
@@ -1590,7 +1690,7 @@ async function handleGenerate() {
     $('stage-empty').style.display = 'none';
     $('result-img').src = savedArt.imageDataUrl;
     $('result-img').style.display = 'block';
-    if ($('btn-result-save')) $('btn-result-save').style.display = 'grid';
+    if ($('stage-top-actions')) $('stage-top-actions').style.display = 'flex';
     const metaBadge = $('result-meta-badge');
     if (metaBadge) {
       metaBadge.textContent = `${savedArt.width}×${savedArt.height} · Seed ${savedArt.seed}`;
@@ -1762,6 +1862,143 @@ function bindEvents() {
     $('input-seed').value = '';
     handleGenerate();
   });
+  async function copyPromptText(text) {
+    const clean = String(text || '').trim();
+    if (!clean) {
+      showToast('当前没有可复制的提示词');
+      return;
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(clean);
+      } else {
+        throw new Error('fallback');
+      }
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = clean;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    showToast('已复制完整提示词');
+  }
+
+  $('btn-result-share-dc')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (state.lastResult) openDiscordShareModal(state.lastResult);
+  });
+
+  $('btn-viewer-share-dc')?.addEventListener('click', () => {
+    const art = state.gallery.find((a) => a.id === state.viewingArtId);
+    if (art) openDiscordShareModal(art);
+  });
+
+  $('dc-include-prompt')?.addEventListener('change', (e) => {
+    const dc = ensureDiscordSettings();
+    dc.includePrompt = e.target.checked;
+    persistSettings();
+  });
+
+  $('btn-dc-goto-settings')?.addEventListener('click', () => {
+    $('modal-discord-share').style.display = 'none';
+    openSettingsModal('discord');
+  });
+
+  $('btn-dc-add-webhook')?.addEventListener('click', async () => {
+    const nameEl = $('input-dc-name');
+    const urlEl = $('input-dc-url');
+    const name = (nameEl?.value || '').trim() || 'DC 频道';
+    const url = (urlEl?.value || '').trim();
+    if (!/^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/webhooks\//i.test(url)) {
+      showToast('请粘贴有效的 Discord Webhook 链接', 3200);
+      return;
+    }
+    const dc = ensureDiscordSettings();
+    const id = `dc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    dc.webhooks.push({ id, name, url });
+    dc.lastWebhookId = id;
+    state.selectedDcWebhookId = id;
+    await persistSettings();
+    if (nameEl) nameEl.value = '';
+    if (urlEl) urlEl.value = '';
+    renderDiscordWebhooksSettings();
+    showToast(`已添加频道「${name}」`);
+  });
+
+  $('btn-dc-webhook-send')?.addEventListener('click', async () => {
+    const art = state.sharingArt;
+    if (!art) return;
+    const dc = ensureDiscordSettings();
+    const wh = dc.webhooks.find((w) => w.id === state.selectedDcWebhookId) || dc.webhooks[0];
+    if (!wh) {
+      showToast('请先添加 Discord 频道 Webhook');
+      return;
+    }
+    const btn = $('btn-dc-webhook-send');
+    const includePrompt = Boolean($('dc-include-prompt')?.checked);
+    const promptText = art.positivePrompt || art.scenePrompt || '';
+    const fileName = `huisheng_${art.seed || Date.now()}.png`;
+    btn.disabled = true;
+    const oldText = btn.textContent;
+    btn.textContent = '发送中...';
+    try {
+      await shareImageToDiscordWebhook({
+        webhookUrl: wh.url,
+        dataUrl: art.imageDataUrl,
+        fileName,
+        promptText,
+        includePrompt,
+      });
+      $('modal-discord-share').style.display = 'none';
+      showToast(`已发送到 #${wh.name}${includePrompt ? '（含提示词）' : ''}`);
+    } catch (err) {
+      showToast(err.message || '发送到 Discord 失败', 3800);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = oldText;
+    }
+  });
+
+  $('btn-dc-system-share')?.addEventListener('click', async () => {
+    const art = state.sharingArt;
+    if (!art) return;
+    const includePrompt = Boolean($('dc-include-prompt')?.checked);
+    const promptText = art.positivePrompt || art.scenePrompt || '';
+    const block = includePrompt ? formatDiscordPromptBlock(promptText) : '';
+    const fileName = `huisheng_${art.seed || Date.now()}.png`;
+    if (block) {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(block);
+        }
+      } catch {
+        // Ignore clipboard errors in non-focused contexts
+      }
+    }
+    try {
+      await shareImageViaSystem({
+        dataUrl: art.imageDataUrl,
+        fileName,
+        text: block,
+      });
+      $('modal-discord-share').style.display = 'none';
+      showToast(block ? '已呼出系统分享，提示词也已顺手复制' : '已呼出系统分享');
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      showToast(err.message || '呼出系统分享失败', 3600);
+    }
+  });
+  $('btn-result-copy-prompt')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!state.lastResult) return;
+    copyPromptText(state.lastResult.positivePrompt || state.lastResult.scenePrompt || '');
+  });
+
   $('btn-result-save').addEventListener('click', async () => {
     if (!state.lastResult) return;
     try {
@@ -2093,6 +2330,12 @@ function bindEvents() {
     updateEngineUI();
     $('modal-settings').style.display = 'none';
     showToast('设置已保存到手机本地');
+  });
+
+  $('btn-viewer-copy-prompt')?.addEventListener('click', () => {
+    const art = state.gallery.find((a) => a.id === state.viewingArtId);
+    if (!art) return;
+    copyPromptText(art.positivePrompt || art.scenePrompt || '');
   });
 
   $('btn-viewer-save').addEventListener('click', async () => {

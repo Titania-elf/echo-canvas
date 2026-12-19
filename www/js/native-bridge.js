@@ -228,3 +228,80 @@ export function compressImageFile(file, maxSide = 1024, quality = 0.86) {
     reader.readAsDataURL(file);
   });
 }
+
+/**
+ * 格式化 Discord 普通代码块提示词（自动截断在 1950 字符内，防止超限）
+ */
+export function formatDiscordPromptBlock(promptText) {
+  const clean = String(promptText || '').trim().replaceAll('```', '`\u200b``');
+  if (!clean) return '';
+  const body = clean.length > 1940 ? `${clean.slice(0, 1937)}...` : clean;
+  return `\`\`\`\n${body}\n\`\`\``;
+}
+
+/**
+ * 通过 Discord Webhook 一键直发图片（可选附带普通代码块提示词）
+ */
+export async function shareImageToDiscordWebhook({
+  webhookUrl,
+  dataUrl,
+  fileName = `huisheng_${Date.now()}.png`,
+  promptText = '',
+  includePrompt = false,
+}) {
+  const url = String(webhookUrl || '').trim();
+  if (!/^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/webhooks\//i.test(url)) {
+    throw new Error('请输入有效的 Discord Webhook 链接');
+  }
+  const mimeMatch = String(dataUrl || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+  const mimeType = mimeMatch ? mimeMatch[1] : 'image/png';
+  const bytes = base64ToUint8(dataUrl);
+  const blob = new Blob([bytes], { type: mimeType });
+
+  const form = new FormData();
+  form.append('files[0]', blob, fileName);
+  const content = includePrompt ? formatDiscordPromptBlock(promptText) : '';
+  form.append('payload_json', JSON.stringify(content ? { content } : {}));
+
+  const res = await fetch(url, { method: 'POST', body: form });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`发送到 Discord 失败 (${res.status})：${errText.slice(0, 180) || '请检查 Webhook 链接与网络'}`);
+  }
+  return { sent: true };
+}
+
+/**
+ * 通过手机系统分享面板或浏览器原生分享发送图片（可选附带提示词文本）
+ */
+export async function shareImageViaSystem({
+  dataUrl,
+  fileName = `huisheng_${Date.now()}.png`,
+  text = '',
+}) {
+  const mimeMatch = String(dataUrl || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+  const mimeType = mimeMatch ? mimeMatch[1] : 'image/png';
+  const saver = getGallerySaver();
+
+  if (saver && typeof saver.shareImage === 'function') {
+    return await saver.shareImage({
+      base64: dataUrl,
+      fileName,
+      mimeType,
+      text: text || '',
+    });
+  }
+
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    const bytes = base64ToUint8(dataUrl);
+    const file = new File([bytes], fileName, { type: mimeType });
+    const shareData = { files: [file] };
+    if (text) shareData.text = text;
+    if (!navigator.canShare || navigator.canShare(shareData)) {
+      await navigator.share(shareData);
+      return { shared: true };
+    }
+  }
+
+  throw new Error('当前浏览器不支持系统分享图片，请配置 Discord Webhook 一键直发，或在安卓 APP 内使用系统分享。');
+}
