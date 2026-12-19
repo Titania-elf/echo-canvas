@@ -1334,6 +1334,264 @@ button {
   overflow: hidden;
   line-height: 1.3;
 }
+.lm-card-folder {
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ==================== LoRA 文件夹目录浏览 ==================== */
+.lora-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lora-tree-toggle-btn {
+  display: none;
+}
+.lora-path-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+}
+.lora-breadcrumb {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.lora-crumb-btn {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--surface-soft);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.lora-crumb-btn:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.lora-crumb-btn.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.lora-crumb-sep {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--faint);
+  user-select: none;
+}
+.lora-recursive-btn {
+  flex: 0 0 auto;
+  padding: 4px 9px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.lora-recursive-btn.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.lora-subfolder-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+.lora-folder-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.lora-folder-chip:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.lora-folder-chip.back {
+  color: var(--muted);
+  background: var(--surface-soft);
+}
+.lora-folder-chip-count {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--faint);
+}
+.lora-picker-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+.lora-folder-sidebar {
+  display: none;
+}
+.lora-picker-main {
+  flex: 1;
+  min-width: 0;
+}
+.lora-load-more-wrap {
+  margin-top: 12px;
+}
+
+.lora-tree-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+  z-index: 2;
+}
+.lora-tree-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--faint);
+}
+.lora-folder-tree {
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.lora-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.13s ease, color 0.13s ease;
+}
+.lora-tree-row:hover {
+  background: var(--surface-soft);
+}
+.lora-tree-row.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+}
+.lora-tree-caret {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  color: var(--faint);
+  font-size: 10px;
+  transition: transform 0.15s ease, color 0.15s ease;
+}
+.lora-tree-caret:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--line) 55%, transparent);
+}
+.lora-tree-caret.expanded {
+  transform: rotate(90deg);
+}
+.lora-tree-caret.leaf {
+  visibility: hidden;
+  pointer-events: none;
+}
+.lora-tree-ico {
+  flex: 0 0 auto;
+  font-size: 12px;
+  opacity: 0.85;
+}
+.lora-tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lora-tree-badge {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.lora-tree-empty {
+  padding: 14px 10px;
+  font-size: 11.5px;
+  color: var(--faint);
+  text-align: center;
+}
+
+@media (min-width: 761px) {
+  #modal-lora-picker {
+    align-items: center;
+    padding: 16px;
+  }
+  .lora-picker-sheet {
+    max-width: min(920px, 94vw);
+    height: min(84dvh, 760px);
+    max-height: 88dvh;
+    border-radius: 20px;
+  }
+  .lora-tree-toggle-btn {
+    display: grid;
+  }
+  .lora-folder-sidebar {
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 228px;
+    width: 228px;
+    background: var(--bg);
+    border-right: 1px solid var(--line);
+    overflow-y: auto;
+  }
+  .lora-picker-sheet.tree-collapsed .lora-folder-sidebar {
+    display: none;
+  }
+  .lora-picker-sheet:not(.tree-collapsed) .lora-subfolder-strip {
+    display: none !important;
+  }
+  .lora-picker-sheet .lm-card-grid {
+    grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+  }
+}
 .recipe-list {
   display: flex;
   flex-direction: column;

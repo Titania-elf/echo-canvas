@@ -2,7 +2,7 @@ import { db, DEFAULT_SETTINGS } from './db.js';
 import { compressImageFile, saveImageToSystemGallery, isNativeAndroid } from './native-bridge.js';
 import { reversePromptImage, fetchVisionModels } from './vision.js';
 import { generateWithNAI } from './engine-nai.js';
-import { generateWithComfyUI, syncComfyEnvironment, fetchComfyLoras, fetchLoraManagerRecipes, normalizeComfyApiWorkflow } from './engine-comfy.js';
+import { generateWithComfyUI, syncComfyEnvironment, fetchComfyLoras, fetchComfyLoraFolders, fetchLoraManagerRecipes, normalizeComfyApiWorkflow, normalizeFolderPath } from './engine-comfy.js';
 import {
   fetchDanbooruPosts,
   fetchPixivArtworks,
@@ -40,6 +40,19 @@ const state = {
   pixivThumbCache: new Map(),
   loraCatalog: [],
   loraFilter: 'all',
+  loraFolders: [],
+  loraFolderCounts: null,
+  loraFolder: '',
+  loraRecursive: true,
+  loraExpandedFolders: new Set(),
+  loraPage: 1,
+  loraTotal: 0,
+  loraHasMore: false,
+  loraLoading: false,
+  loraRequestSeq: 0,
+  loraTreeCollapsed: false,
+  loraFoldersLoadedForHost: '',
+  loraSource: '',
   recipeCatalog: [],
   recipeFilter: 'all',
   customNegativePrompt: '',
@@ -846,39 +859,329 @@ async function handleSyncComfy(fromSettings = false) {
   }
 }
 
-async function openLoraPicker() {
-  if (!state.settings.comfy.serverUrl?.trim()) { showToast('请先在设置里填好本地 ComfyUI 地址'); openSettingsModal('comfy'); return; }
-  $('modal-lora-picker').style.display = 'flex';
-  await loadLoraPickerList();
+function mergeLoraFolders(folderList = []) {
+  const set = new Set(state.loraFolders || []);
+  for (const raw of folderList) {
+    const norm = normalizeFolderPath(raw);
+    if (!norm) continue;
+    const parts = norm.split('/');
+    let cur = '';
+    for (const part of parts) {
+      cur = cur ? `${cur}/${part}` : part;
+      set.add(cur);
+    }
+  }
+  state.loraFolders = [...set].sort((a, b) => a.localeCompare(b, 'zh-CN'));
 }
 
-async function loadLoraPickerList() {
-  const statusEl = $('lora-picker-status'), grid = $('lora-picker-grid');
-  statusEl.textContent = '正在从电脑拉取 LoRA 列表...'; grid.innerHTML = '';
+function buildLoraFolderTree(folderPaths = [], countsMap = null) {
+  const root = { name: '', path: '', childrenMap: new Map(), children: [], directCount: countsMap ? (countsMap[''] || 0) : null, totalCount: null };
+  for (const raw of folderPaths) {
+    const norm = normalizeFolderPath(raw);
+    if (!norm) continue;
+    const parts = norm.split('/');
+    let node = root;
+    let cur = '';
+    for (const part of parts) {
+      cur = cur ? `${cur}/${part}` : part;
+      if (!node.childrenMap.has(part)) {
+        node.childrenMap.set(part, {
+          name: part,
+          path: cur,
+          childrenMap: new Map(),
+          children: [],
+          directCount: countsMap ? (countsMap[cur] || 0) : null,
+          totalCount: null,
+        });
+      }
+      node = node.childrenMap.get(part);
+    }
+  }
+  const finalize = (node) => {
+    node.children = [...node.childrenMap.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+    let sum = node.directCount ?? 0;
+    for (const child of node.children) {
+      const childTotal = finalize(child);
+      if (countsMap) sum += childTotal;
+    }
+    node.totalCount = countsMap ? sum : null;
+    return sum;
+  };
+  finalize(root);
+  return root;
+}
+
+function findFolderTreeNode(root, targetPath) {
+  const norm = normalizeFolderPath(targetPath);
+  if (!norm) return root;
+  let cur = root;
+  for (const seg of norm.split('/')) {
+    cur = cur?.childrenMap?.get(seg);
+    if (!cur) return null;
+  }
+  return cur;
+}
+
+function expandFolderAncestors(folderPath) {
+  const norm = normalizeFolderPath(folderPath);
+  if (!norm) return;
+  const parts = norm.split('/');
+  let cur = '';
+  for (let i = 0; i < parts.length; i += 1) {
+    cur = cur ? `${cur}/${parts[i]}` : parts[i];
+    state.loraExpandedFolders.add(cur);
+  }
+}
+
+function updateLoraDoneButton() {
+  const btn = $('btn-lora-done');
+  if (!btn) return;
+  const count = (state.settings.comfy.selectedLoras || []).length;
+  btn.textContent = count > 0 ? `选好了（已选 ${count} 个）` : '选好了';
+}
+
+function renderLoraFolderNavigation() {
+  const treeRoot = buildLoraFolderTree(state.loraFolders, state.loraFolderCounts);
+
+  // 1) 面包屑路径与含子目录开关
+  const crumbEl = $('lora-breadcrumb');
+  if (crumbEl) {
+    const parts = state.loraFolder ? state.loraFolder.split('/') : [];
+    const crumbs = [
+      `<button type="button" class="lora-crumb-btn ${state.loraFolder === '' ? 'active' : ''}" data-folder="">全部目录</button>`,
+    ];
+    let acc = '';
+    parts.forEach((seg, idx) => {
+      acc = acc ? `${acc}/${seg}` : seg;
+      const isLast = idx === parts.length - 1;
+      crumbs.push('<span class="lora-crumb-sep">/</span>');
+      crumbs.push(`<button type="button" class="lora-crumb-btn ${isLast ? 'active' : ''}" data-folder="${escapeHtml(acc)}">${escapeHtml(seg)}</button>`);
+    });
+    crumbEl.innerHTML = crumbs.join('');
+    crumbEl.querySelectorAll('.lora-crumb-btn').forEach((btn) => {
+      btn.addEventListener('click', () => selectLoraFolder(btn.dataset.folder || ''));
+    });
+    crumbEl.scrollLeft = crumbEl.scrollWidth;
+  }
+
+  const recBtn = $('btn-lora-recursive');
+  if (recBtn) {
+    recBtn.classList.toggle('active', state.loraRecursive);
+    recBtn.textContent = state.loraRecursive ? '含子目录' : '仅当前目录';
+  }
+
+  // 2) 移动端 / 折叠侧栏时的横向子目录胶囊条
+  const stripEl = $('lora-subfolder-strip');
+  if (stripEl) {
+    const curNode = findFolderTreeNode(treeRoot, state.loraFolder);
+    const children = curNode ? curNode.children : [];
+    if (!state.loraFolder && !children.length) {
+      stripEl.style.display = 'none';
+      stripEl.innerHTML = '';
+    } else {
+      const chips = [];
+      if (state.loraFolder) {
+        const parentPath = state.loraFolder.includes('/') ? state.loraFolder.slice(0, state.loraFolder.lastIndexOf('/')) : '';
+        chips.push(`<button type="button" class="lora-folder-chip back" data-folder="${escapeHtml(parentPath)}">↩ 返回上级</button>`);
+      }
+      children.forEach((child) => {
+        const cnt = state.loraRecursive ? child.totalCount : child.directCount;
+        const cntHtml = cnt != null ? `<span class="lora-folder-chip-count">${cnt}</span>` : '';
+        chips.push(`<button type="button" class="lora-folder-chip" data-folder="${escapeHtml(child.path)}"><span>📁</span><span>${escapeHtml(child.name)}</span>${cntHtml}</button>`);
+      });
+      stripEl.innerHTML = chips.join('');
+      stripEl.style.display = chips.length ? 'flex' : 'none';
+      stripEl.querySelectorAll('.lora-folder-chip').forEach((btn) => {
+        btn.addEventListener('click', () => selectLoraFolder(btn.dataset.folder || ''));
+      });
+    }
+  }
+
+  // 3) 宽屏左侧可折叠多级目录树
+  const treeEl = $('lora-folder-tree');
+  const treeCountEl = $('lora-tree-count');
+  if (treeCountEl) {
+    treeCountEl.textContent = state.loraFolders.length ? `${state.loraFolders.length} 个` : '';
+  }
+  if (treeEl) {
+    const rows = [];
+    const rootCount = state.loraRecursive ? treeRoot.totalCount : treeRoot.directCount;
+    rows.push(`
+      <div class="lora-tree-row ${state.loraFolder === '' ? 'active' : ''}" data-folder="" style="padding-left:8px;">
+        <span class="lora-tree-caret leaf">▸</span>
+        <span class="lora-tree-ico">🗂️</span>
+        <span class="lora-tree-name">全部目录</span>
+        ${rootCount != null ? `<span class="lora-tree-badge">${rootCount}</span>` : ''}
+      </div>
+    `);
+
+    const renderNode = (node, depth) => {
+      const hasChildren = node.children.length > 0;
+      const expanded = state.loraExpandedFolders.has(node.path);
+      const isActive = state.loraFolder === node.path;
+      const cnt = state.loraRecursive ? node.totalCount : node.directCount;
+      rows.push(`
+        <div class="lora-tree-row ${isActive ? 'active' : ''}" data-folder="${escapeHtml(node.path)}" style="padding-left:${8 + depth * 14}px;" title="${escapeHtml(node.path)}">
+          <span class="lora-tree-caret ${hasChildren ? (expanded ? 'expanded' : '') : 'leaf'}" data-toggle="${escapeHtml(node.path)}">▸</span>
+          <span class="lora-tree-ico">${expanded && hasChildren ? '📂' : '📁'}</span>
+          <span class="lora-tree-name">${escapeHtml(node.name)}</span>
+          ${cnt != null ? `<span class="lora-tree-badge">${cnt}</span>` : ''}
+        </div>
+      `);
+      if (hasChildren && expanded) {
+        node.children.forEach((child) => renderNode(child, depth + 1));
+      }
+    };
+
+    treeRoot.children.forEach((child) => renderNode(child, 1));
+    if (!treeRoot.children.length) {
+      rows.push('<div class="lora-tree-empty">暂无子文件夹，所有 LoRA 均在根目录</div>');
+    }
+    treeEl.innerHTML = rows.join('');
+
+    treeEl.querySelectorAll('.lora-tree-caret:not(.leaf)').forEach((caret) => {
+      caret.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const p = caret.dataset.toggle || '';
+        if (!p) return;
+        if (state.loraExpandedFolders.has(p)) state.loraExpandedFolders.delete(p);
+        else state.loraExpandedFolders.add(p);
+        renderLoraFolderNavigation();
+      });
+    });
+    treeEl.querySelectorAll('.lora-tree-row').forEach((row) => {
+      row.addEventListener('click', () => {
+        const p = row.dataset.folder || '';
+        if (p) state.loraExpandedFolders.add(p);
+        selectLoraFolder(p);
+      });
+    });
+  }
+}
+
+function selectLoraFolder(folderPath) {
+  const norm = normalizeFolderPath(folderPath);
+  state.loraFolder = norm;
+  if (norm) expandFolderAncestors(norm);
+  renderLoraFolderNavigation();
+  loadLoraPickerList({ resetPage: true });
+}
+
+async function openLoraPicker() {
+  if (!state.settings.comfy.serverUrl?.trim()) { showToast('请先在设置里填好本地 ComfyUI 地址'); openSettingsModal('comfy'); return; }
+  const host = state.settings.comfy.serverUrl.trim();
+  const needFolders = state.loraFoldersLoadedForHost !== host || !state.loraFolders.length;
+  if (state.loraFoldersLoadedForHost !== host) {
+    state.loraFolders = [];
+    state.loraFolderCounts = null;
+    state.loraFolder = '';
+    state.loraExpandedFolders = new Set();
+  }
+  $('modal-lora-picker').style.display = 'flex';
+  updateLoraDoneButton();
+  renderLoraFolderNavigation();
+  await loadLoraPickerList({ resetPage: true, refreshFolders: needFolders });
+}
+
+async function loadLoraPickerList({ resetPage = true, refreshFolders = false } = {}) {
+  const statusEl = $('lora-picker-status'), grid = $('lora-picker-grid'), moreWrap = $('lora-load-more-wrap'), moreBtn = $('btn-lora-load-more');
+  const host = state.settings.comfy.serverUrl?.trim() || '';
+  const seq = ++state.loraRequestSeq;
+  const targetPage = resetPage ? 1 : state.loraPage + 1;
+
+  state.loraLoading = true;
+  if (resetPage) {
+    statusEl.textContent = '正在从电脑拉取 LoRA 列表...';
+    grid.innerHTML = '';
+    if (moreWrap) moreWrap.style.display = 'none';
+  } else if (moreBtn) {
+    moreBtn.disabled = true;
+    moreBtn.textContent = '正在加载下一页...';
+  }
+
   try {
     const search = $('lora-search-input').value.trim();
     const favoritesOnly = state.loraFilter === 'fav';
     const baseModel = !favoritesOnly && state.loraFilter !== 'all' ? state.loraFilter : '';
-    const res = await fetchComfyLoras(state.settings.comfy.serverUrl, { search, baseModel, favoritesOnly });
-    state.loraCatalog = res.items;
-    statusEl.textContent = res.source === 'lora_manager' ? `已从 LoRA Manager 加载 ${res.items.length} 个 LoRA（点击卡片即可叠戴或取消）` : `已从 ComfyUI 原生目录加载 ${res.items.length} 个 LoRA`;
+
+    const [folderRes, res] = await Promise.all([
+      refreshFolders ? fetchComfyLoraFolders(host).catch(() => ({ source: 'none', folders: [] })) : Promise.resolve(null),
+      fetchComfyLoras(host, {
+        search,
+        baseModel,
+        favoritesOnly,
+        folder: state.loraFolder,
+        recursive: state.loraRecursive,
+        page: targetPage,
+        pageSize: 120,
+      }),
+    ]);
+    if (seq !== state.loraRequestSeq) return;
+
+    const hasAuthoritativeFolders = Boolean(folderRes?.folders?.length || res.allItemsCountByFolder);
+    if (refreshFolders && hasAuthoritativeFolders) {
+      state.loraFolders = [];
+      state.loraFolderCounts = null;
+    }
+    if (refreshFolders) {
+      state.loraFoldersLoadedForHost = host;
+    }
+    if (folderRes?.folders?.length) mergeLoraFolders(folderRes.folders);
+    if (res.folders?.length) mergeLoraFolders(res.folders);
+    if (res.allItemsCountByFolder) state.loraFolderCounts = res.allItemsCountByFolder;
+    if (hasAuthoritativeFolders && state.loraFolder && !state.loraFolders.includes(state.loraFolder)) {
+      state.loraFolder = '';
+    }
+
+    state.loraSource = res.source;
+    state.loraPage = res.page || targetPage;
+    state.loraTotal = Number(res.total ?? res.items.length);
+    state.loraHasMore = Boolean(res.hasMore);
+    state.loraCatalog = resetPage ? res.items : [...state.loraCatalog, ...res.items];
+
+    const scopeLabel = state.loraFolder
+      ? `目录「${state.loraFolder}」${state.loraRecursive ? '（含子目录）' : '（仅当前）'}`
+      : (state.loraRecursive ? '全部目录' : '根目录');
+    const sourceLabel = res.source === 'lora_manager' ? 'LoRA Manager' : 'ComfyUI 原生目录';
+    const countText = state.loraTotal > state.loraCatalog.length
+      ? `${state.loraCatalog.length} / ${state.loraTotal} 个`
+      : `${state.loraCatalog.length} 个`;
+    statusEl.textContent = `${sourceLabel} · ${scopeLabel} · 已加载 ${countText}`;
+
+    renderLoraFolderNavigation();
     renderLoraPickerGrid();
-  } catch (err) { statusEl.textContent = `拉取失败：${err.message}`; }
+  } catch (err) {
+    if (seq !== state.loraRequestSeq) return;
+    statusEl.textContent = `拉取失败：${err.message}`;
+  } finally {
+    if (seq === state.loraRequestSeq) {
+      state.loraLoading = false;
+      if (moreBtn) moreBtn.disabled = false;
+    }
+  }
 }
 
 function renderLoraPickerGrid() {
-  const grid = $('lora-picker-grid');
-  if (!state.loraCatalog.length) { grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;">没有找到匹配的 LoRA，试试切换筛选或清空搜索词</div>'; return; }
+  const grid = $('lora-picker-grid'), moreWrap = $('lora-load-more-wrap'), moreBtn = $('btn-lora-load-more');
+  if (!state.loraCatalog.length) {
+    grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">${state.loraFolder ? `目录「${escapeHtml(state.loraFolder)}」下暂无匹配的 LoRA，试试开启「含子目录」或切换其他文件夹` : '没有找到匹配的 LoRA，试试切换筛选或清空搜索词'}</div>`;
+    if (moreWrap) moreWrap.style.display = 'none';
+    return;
+  }
   const selectedKeys = new Set((state.settings.comfy.selectedLoras || []).map((l) => (l.fileName || l.name || '').toLowerCase()));
   grid.innerHTML = state.loraCatalog.map((item, idx) => {
     const isSel = selectedKeys.has((item.fileName || item.name || '').toLowerCase());
+    const showFolder = Boolean(item.folder) && (!state.loraFolder || (state.loraRecursive && item.folder !== state.loraFolder));
     return `<div class="lm-card ${isSel ? 'selected' : ''}" data-idx="${idx}">
       <div class="lm-card-thumb">
         ${item.previewUrl ? `<img src="${escapeHtml(item.previewUrl)}" alt="${escapeHtml(item.name)}" loading="lazy" />` : '<div class="lm-card-placeholder">暂无预览图</div>'}
         ${item.baseModel ? `<span class="lm-card-badge">${escapeHtml(item.baseModel)}</span>` : ''}
         ${isSel ? '<span class="lm-card-check">✓</span>' : ''}
       </div>
-      <div class="lm-card-body"><div class="lm-card-title">${item.favorite ? '★ ' : ''}${escapeHtml(item.name)}</div></div>
+      <div class="lm-card-body">
+        <div class="lm-card-title">${item.favorite ? '★ ' : ''}${escapeHtml(item.name)}</div>
+        ${showFolder ? `<div class="lm-card-folder" title="${escapeHtml(item.folder)}">📁 ${escapeHtml(item.folder)}</div>` : ''}
+      </div>
     </div>`;
   }).join('');
   grid.querySelectorAll('.lm-card').forEach((card) => card.addEventListener('click', () => {
@@ -889,8 +1192,17 @@ function renderLoraPickerGrid() {
     if (existIdx >= 0) list.splice(existIdx, 1);
     else list.push({ name: item.name, fileName: item.fileName, rawFileName: item.rawFileName, strength: item.strength || 0.8, clipStrength: item.strength || 0.8, enabled: true, triggerWords: item.triggerWords || [], previewUrl: item.previewUrl || '', baseModel: item.baseModel || '' });
     state.settings.comfy.selectedLoras = list;
-    persistComfySettings(); renderLoraPickerGrid(); renderStudioLoraList();
+    persistComfySettings(); renderLoraPickerGrid(); renderStudioLoraList(); updateLoraDoneButton();
   }));
+
+  if (moreWrap && moreBtn) {
+    if (state.loraHasMore) {
+      moreWrap.style.display = 'block';
+      moreBtn.textContent = `加载更多（已显示 ${state.loraCatalog.length} / ${state.loraTotal}）`;
+    } else {
+      moreWrap.style.display = 'none';
+    }
+  }
 }
 
 async function openRecipePicker() {
@@ -1475,9 +1787,27 @@ function bindEvents() {
   $('studio-comfy-steps').addEventListener('change', (e) => { state.settings.comfy.steps = Math.min(80, Math.max(1, Number(e.target.value) || 26)); persistComfySettings(); });
   $('studio-comfy-cfg').addEventListener('change', (e) => { state.settings.comfy.cfg = Math.min(20, Math.max(1, Number(e.target.value) || 6.5)); persistComfySettings(); });
   $('btn-open-lora-picker').addEventListener('click', openLoraPicker);
-  $('btn-refresh-loras').addEventListener('click', loadLoraPickerList);
-  $('lora-search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadLoraPickerList(); });
-  $('lora-filter-row').querySelectorAll('.filter-chip').forEach((chip) => chip.addEventListener('click', () => { $('lora-filter-row').querySelectorAll('.filter-chip').forEach((c) => c.classList.remove('active')); chip.classList.add('active'); state.loraFilter = chip.dataset.bm || 'all'; loadLoraPickerList(); }));
+  $('btn-refresh-loras').addEventListener('click', () => loadLoraPickerList({ resetPage: true, refreshFolders: true }));
+  $('lora-search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadLoraPickerList({ resetPage: true }); });
+  $('lora-search-input').addEventListener('search', () => loadLoraPickerList({ resetPage: true }));
+  $('lora-filter-row').querySelectorAll('.filter-chip').forEach((chip) => chip.addEventListener('click', () => {
+    $('lora-filter-row').querySelectorAll('.filter-chip').forEach((c) => c.classList.remove('active'));
+    chip.classList.add('active');
+    state.loraFilter = chip.dataset.bm || 'all';
+    loadLoraPickerList({ resetPage: true });
+  }));
+  $('btn-lora-recursive')?.addEventListener('click', () => {
+    state.loraRecursive = !state.loraRecursive;
+    renderLoraFolderNavigation();
+    loadLoraPickerList({ resetPage: true });
+  });
+  $('btn-toggle-lora-tree')?.addEventListener('click', () => {
+    state.loraTreeCollapsed = !state.loraTreeCollapsed;
+    document.querySelector('.lora-picker-sheet')?.classList.toggle('tree-collapsed', state.loraTreeCollapsed);
+  });
+  $('btn-lora-load-more')?.addEventListener('click', () => {
+    if (!state.loraLoading && state.loraHasMore) loadLoraPickerList({ resetPage: false });
+  });
   $('btn-open-recipe-picker').addEventListener('click', openRecipePicker);
   $('btn-refresh-recipes').addEventListener('click', loadRecipePickerList);
   $('recipe-search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadRecipePickerList(); });

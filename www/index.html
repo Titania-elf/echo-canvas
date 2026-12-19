@@ -595,11 +595,16 @@
   </div>
 
   <!-- 全局轻提示 Toast -->
-  <!-- 弹窗：LoRA Manager 挑选器 -->
+  <!-- 弹窗：LoRA Manager 挑选器（支持按文件夹目录浏览） -->
   <div class="modal-backdrop" id="modal-lora-picker" style="display:none;">
-    <div class="modal-sheet tall no-bar">
+    <div class="modal-sheet tall lora-picker-sheet no-bar">
       <div class="modal-head">
-        <h3>挑选 LoRA</h3>
+        <div class="lora-head-left">
+          <button type="button" class="icon-btn sm lora-tree-toggle-btn" id="btn-toggle-lora-tree" title="收起/展开目录树" aria-label="收起或展开目录树">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          </button>
+          <h3>挑选 LoRA</h3>
+        </div>
         <button class="icon-btn sm" data-close="modal-lora-picker">✕</button>
       </div>
       <div class="picker-toolbar">
@@ -615,13 +620,30 @@
           <button class="filter-chip" data-bm="Illustrious">Illustrious</button>
           <button class="filter-chip" data-bm="SDXL">SDXL</button>
         </div>
+        <div class="lora-path-bar" id="lora-path-bar">
+          <nav class="lora-breadcrumb no-bar" id="lora-breadcrumb" aria-label="文件夹路径"></nav>
+          <button type="button" class="lora-recursive-btn active" id="btn-lora-recursive" title="切换是否包含子目录中的 LoRA">含子目录</button>
+        </div>
+        <div class="lora-subfolder-strip no-bar" id="lora-subfolder-strip" style="display:none;"></div>
         <div class="hint-text" id="lora-picker-status">正在读取本地 LoRA...</div>
       </div>
-      <div class="modal-body picker-scroll no-bar">
-        <div class="lm-card-grid" id="lora-picker-grid"></div>
+      <div class="lora-picker-workspace">
+        <aside class="lora-folder-sidebar no-bar" id="lora-folder-sidebar">
+          <div class="lora-tree-head">
+            <span>文件夹目录</span>
+            <span class="lora-tree-count" id="lora-tree-count"></span>
+          </div>
+          <div class="lora-folder-tree" id="lora-folder-tree"></div>
+        </aside>
+        <div class="modal-body picker-scroll lora-picker-main no-bar">
+          <div class="lm-card-grid" id="lora-picker-grid"></div>
+          <div class="lora-load-more-wrap" id="lora-load-more-wrap" style="display:none;">
+            <button type="button" class="btn-soft sm full" id="btn-lora-load-more">加载更多</button>
+          </div>
+        </div>
       </div>
       <div class="modal-foot">
-        <button class="btn-primary full" data-close="modal-lora-picker">选好了</button>
+        <button class="btn-primary full" id="btn-lora-done" data-close="modal-lora-picker">选好了</button>
       </div>
     </div>
   </div>

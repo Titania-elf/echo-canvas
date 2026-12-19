@@ -21,6 +21,108 @@ function stripExt(name) {
   return String(name || '').replace(/\.(safetensors|ckpt|pt|pth|bin)$/i, '');
 }
 
+export function normalizeFolderPath(raw) {
+  let s = String(raw ?? '').trim().replace(/\\/g, '/');
+  s = s.replace(/^\.\/+/, '').replace(/^\/+|\/+$/g, '').replace(/\/{2,}/g, '/');
+  if (s === '.' || s === 'root') return '';
+  return s;
+}
+
+function getParentFolder(filePath) {
+  const norm = normalizeFolderPath(filePath);
+  const idx = norm.lastIndexOf('/');
+  return idx >= 0 ? norm.slice(0, idx) : '';
+}
+
+function extractLoraFolder(item) {
+  if (typeof item?.folder === 'string') return normalizeFolderPath(item.folder);
+  const rel = item?.relative_path || item?.rel_path || item?.relPath;
+  if (typeof rel === 'string' && rel.trim()) return getParentFolder(rel);
+  const fn = item?.file_name || item?.filename || '';
+  if (typeof fn === 'string' && /[\\/]/.test(fn)) return getParentFolder(fn);
+  const fp = String(item?.file_path || '').replace(/\\/g, '/');
+  const m = fp.match(/(?:^|\/)loras\/(.+)$/i);
+  if (m) return getParentFolder(m[1]);
+  return '';
+}
+
+function flattenFolderTreeObject(node, prefix = '', out = new Set()) {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) {
+    node.forEach((entry) => {
+      if (typeof entry === 'string') {
+        const p = normalizeFolderPath(prefix ? `${prefix}/${entry}` : entry);
+        if (p) out.add(p);
+      } else if (entry && typeof entry === 'object') {
+        const p = normalizeFolderPath(entry.path || entry.folder || (entry.name ? (prefix ? `${prefix}/${entry.name}` : entry.name) : ''));
+        if (p) out.add(p);
+        if (entry.children) flattenFolderTreeObject(entry.children, p || prefix, out);
+      }
+    });
+    return out;
+  }
+  for (const [k, v] of Object.entries(node)) {
+    if (k === 'count' || k === 'total' || k === 'files' || k === 'items' || k === 'models') continue;
+    const seg = normalizeFolderPath(k);
+    const next = normalizeFolderPath(prefix ? `${prefix}/${seg}` : seg);
+    if (next) out.add(next);
+    if (v && typeof v === 'object') {
+      if (v.children) flattenFolderTreeObject(v.children, next, out);
+      else flattenFolderTreeObject(v, next, out);
+    }
+  }
+  return out;
+}
+
+function collectAncestorFolders(folderPaths = []) {
+  const set = new Set();
+  for (const raw of folderPaths) {
+    const norm = normalizeFolderPath(raw);
+    if (!norm) continue;
+    const parts = norm.split('/');
+    let cur = '';
+    for (const part of parts) {
+      cur = cur ? `${cur}/${part}` : part;
+      set.add(cur);
+    }
+  }
+  return [...set].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+}
+
+export async function fetchComfyLoraFolders(serverUrl) {
+  const host = normalizeHost(serverUrl);
+  if (!host) throw new Error('请先填写 ComfyUI 服务器地址');
+  const endpoints = [
+    '/api/lm/loras/folders',
+    '/api/lm/loras/unified-folder-tree',
+    '/api/lm/loras/folder-tree',
+  ];
+  for (const ep of endpoints) {
+    try {
+      const data = await smartHttpJson({ url: `${host}${ep}`, method: 'GET', timeoutMs: 8000 });
+      if (!data) continue;
+      if (Array.isArray(data)) {
+        const set = flattenFolderTreeObject(data);
+        return { source: 'lora_manager', folders: collectAncestorFolders([...set]) };
+      }
+      if (Array.isArray(data.folders)) {
+        const set = flattenFolderTreeObject(data.folders);
+        return { source: 'lora_manager', folders: collectAncestorFolders([...set]) };
+      }
+      if (Array.isArray(data.data?.folders)) {
+        const set = flattenFolderTreeObject(data.data.folders);
+        return { source: 'lora_manager', folders: collectAncestorFolders([...set]) };
+      }
+      const treeRoot = data.tree || data.folder_tree || data.data?.tree || data.data?.folder_tree || (Array.isArray(data.data) ? data.data : null);
+      if (treeRoot && typeof treeRoot === 'object') {
+        const set = flattenFolderTreeObject(treeRoot);
+        return { source: 'lora_manager', folders: collectAncestorFolders([...set]) };
+      }
+    } catch {}
+  }
+  return { source: 'none', folders: [] };
+}
+
 export async function syncComfyEnvironment(serverUrl) {
   const host = normalizeHost(serverUrl);
   if (!host) throw new Error('请先填写 ComfyUI 服务器地址（例如 http://192.168.1.100:8188）');
@@ -64,22 +166,36 @@ export async function syncComfyEnvironment(serverUrl) {
 
 export async function testComfyConnection(serverUrl) { return syncComfyEnvironment(serverUrl); }
 
-export async function fetchComfyLoras(serverUrl, { search = '', baseModel = '', favoritesOnly = false, pageSize = 120 } = {}) {
+export async function fetchComfyLoras(
+  serverUrl,
+  { search = '', baseModel = '', favoritesOnly = false, folder = '', recursive = true, page = 1, pageSize = 120 } = {},
+) {
   const host = normalizeHost(serverUrl);
   if (!host) throw new Error('请先填写 ComfyUI 服务器地址');
-  const params = new URLSearchParams({ page: '1', page_size: String(pageSize) });
+  const normFolder = normalizeFolderPath(folder);
+  const safePage = Math.max(1, Number(page) || 1);
+  const safePageSize = Math.min(200, Math.max(20, Number(pageSize) || 120));
+  const params = new URLSearchParams({ page: String(safePage), page_size: String(safePageSize) });
   if (search.trim()) params.set('search', search.trim());
   if (baseModel && baseModel !== 'all') params.set('base_model', baseModel);
   if (favoritesOnly) params.set('favorites_only', 'true');
+  if (normFolder) {
+    params.set('folder', normFolder);
+    params.set('recursive', recursive ? 'true' : 'false');
+  } else if (!recursive) {
+    params.set('folder', '');
+    params.set('recursive', 'false');
+  }
   for (const ep of [`/api/lm/loras/list?${params}`, `/api/lm/loras?${params}`]) {
     try {
       const data = await smartHttpJson({ url: `${host}${ep}`, method: 'GET', timeoutMs: 12000 });
       const rawItems = Array.isArray(data?.items) ? data.items : Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : null;
       if (rawItems) {
-        const items = rawItems.map((it) => {
+        let items = rawItems.map((it) => {
           const fileName = String(it.file_name || it.filename || it.name || '').trim();
           const modelName = String(it.model_name || it.name || stripExt(fileName)).trim();
           const recStrength = Number(it.usage_tips_strength ?? it.strength ?? it.default_strength ?? 0.8);
+          const itemFolder = extractLoraFolder(it);
           return {
             source: 'lora_manager',
             id: String(it.sha256 || fileName || modelName),
@@ -87,6 +203,7 @@ export async function fetchComfyLoras(serverUrl, { search = '', baseModel = '', 
             fileName: stripExt(fileName) || modelName,
             rawFileName: fileName,
             relPath: String(it.file_path || it.relative_path || '').trim(),
+            folder: itemFolder,
             baseModel: String(it.base_model || it.baseModel || '').trim(),
             previewUrl: resolveAssetUrl(host, it.preview_url || it.previewUrl || it.file_url || ''),
             triggerWords: normalizeTriggerWords(it.civitai?.trainedWords || it.trainedWords || it.trigger_words || it.triggerWords),
@@ -95,22 +212,82 @@ export async function fetchComfyLoras(serverUrl, { search = '', baseModel = '', 
             tags: Array.isArray(it.tags) ? it.tags : [],
           };
         });
-        return { source: 'lora_manager', items, total: Number(data?.total ?? items.length) };
+        const discoveredFolders = collectAncestorFolders(items.map((x) => x.folder));
+        const hasFolderInfo = items.some((x) => x.folder !== '');
+        if ((normFolder || !recursive) && hasFolderInfo) {
+          items = items.filter((x) => {
+            if (!normFolder) return recursive ? true : x.folder === '';
+            return recursive
+              ? x.folder === normFolder || x.folder.startsWith(`${normFolder}/`)
+              : x.folder === normFolder;
+          });
+        }
+        const total = Number(data?.total ?? items.length);
+        const totalPages = Number(data?.total_pages ?? Math.ceil(total / safePageSize));
+        const hasMore = rawItems.length >= safePageSize && (safePage < totalPages || safePage * safePageSize < total);
+        return {
+          source: 'lora_manager',
+          items,
+          total,
+          page: safePage,
+          pageSize: safePageSize,
+          hasMore,
+          folders: discoveredFolders,
+        };
       }
     } catch {}
   }
   const info = await smartHttpJson({ url: `${host}/object_info/LoraLoader`, method: 'GET', timeoutMs: 10000 });
   const list = info?.LoraLoader?.input?.required?.lora_name?.[0];
-  let items = (Array.isArray(list) ? list : []).map((raw) => ({
-    source: 'native', id: String(raw), name: stripExt(String(raw).split(/[\\/]/).pop()),
-    fileName: stripExt(String(raw)), rawFileName: String(raw), relPath: String(raw),
-    baseModel: '', previewUrl: '', triggerWords: [], favorite: false, strength: 0.8, tags: [],
-  }));
+  const allItems = (Array.isArray(list) ? list : []).map((raw) => {
+    const rawStr = String(raw);
+    const itemFolder = getParentFolder(rawStr);
+    return {
+      source: 'native',
+      id: rawStr,
+      name: stripExt(rawStr.split(/[\\/]/).pop()),
+      fileName: stripExt(rawStr),
+      rawFileName: rawStr,
+      relPath: rawStr,
+      folder: itemFolder,
+      baseModel: '',
+      previewUrl: '',
+      triggerWords: [],
+      favorite: false,
+      strength: 0.8,
+      tags: [],
+    };
+  });
+  const allFolders = collectAncestorFolders(allItems.map((x) => x.folder));
+  let filtered = allItems;
+  if (normFolder) {
+    filtered = filtered.filter((x) => (
+      recursive
+        ? x.folder === normFolder || x.folder.startsWith(`${normFolder}/`)
+        : x.folder === normFolder
+    ));
+  } else if (!recursive) {
+    filtered = filtered.filter((x) => x.folder === '');
+  }
   if (search.trim()) {
     const q = search.trim().toLowerCase();
-    items = items.filter((x) => x.name.toLowerCase().includes(q) || x.rawFileName.toLowerCase().includes(q));
+    filtered = filtered.filter((x) => x.name.toLowerCase().includes(q) || x.rawFileName.toLowerCase().includes(q));
   }
-  return { source: 'native', items, total: items.length };
+  const start = (safePage - 1) * safePageSize;
+  const paged = filtered.slice(start, start + safePageSize);
+  return {
+    source: 'native',
+    items: paged,
+    total: filtered.length,
+    page: safePage,
+    pageSize: safePageSize,
+    hasMore: start + paged.length < filtered.length,
+    folders: allFolders,
+    allItemsCountByFolder: allItems.reduce((acc, it) => {
+      acc[it.folder] = (acc[it.folder] || 0) + 1;
+      return acc;
+    }, {}),
+  };
 }
 
 export async function fetchLoraManagerRecipes(serverUrl, { search = '', baseModel = '', pageSize = 80 } = {}) {
