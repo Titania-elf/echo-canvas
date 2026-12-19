@@ -45,6 +45,49 @@
           <button class="status-pill" id="btn-engine-pill">未配置</button>
         </div>
 
+        <!-- ComfyUI 专属快捷控制台 -->
+        <div class="card comfy-studio-card" id="comfy-studio-card" style="display:none;">
+          <div class="card-head">
+            <div class="card-title"><span class="step-dot comfy">C</span>ComfyUI 模型 · LoRA · 配方</div>
+            <button class="text-btn" id="btn-comfy-quick-sync">同步电脑</button>
+          </div>
+          <div class="field-group">
+            <label class="field-label">当前工作流</label>
+            <div class="input-action-row">
+              <select id="studio-comfy-workflow" class="input"><option value="builtin_sdxl">内置标准文生图工作流</option></select>
+              <button class="btn-soft sm" id="btn-studio-import-wf">+ 导入</button>
+            </div>
+          </div>
+          <div class="field-group">
+            <label class="field-label">底模（自动区分扩散模型 / 传统底模）</label>
+            <select id="studio-comfy-model" class="input"><option value="">点右上角「同步电脑」自动拉取 Anima / Krea2 / Moss 等底模</option></select>
+          </div>
+          <div class="comfy-lora-section">
+            <div class="comfy-lora-head">
+              <span class="field-label" style="margin:0;">LoRA 叠戴（自动写入 LoRA Manager 节点）</span>
+              <span class="comfy-lora-count" id="studio-lora-count">0 个已启用</span>
+            </div>
+            <div class="comfy-action-pair">
+              <button class="btn-soft sm full" id="btn-open-lora-picker">+ 挑 LoRA</button>
+              <button class="btn-primary sm full" id="btn-open-recipe-picker">拉取配方</button>
+            </div>
+            <div class="studio-lora-list" id="studio-lora-list">
+              <div class="hint-text">尚未添加 LoRA，可点上方挑选或直接从 LoRA Manager 导入整套配方</div>
+            </div>
+          </div>
+          <details class="comfy-params-fold">
+            <summary>采样器 · 调度器 · 步数与 CFG 微调</summary>
+            <div class="two-col" style="margin-top:8px;">
+              <div class="field-group"><label class="field-label">采样器</label><select id="studio-comfy-sampler" class="input"></select></div>
+              <div class="field-group"><label class="field-label">调度器</label><select id="studio-comfy-scheduler" class="input"></select></div>
+            </div>
+            <div class="two-col">
+              <div class="field-group"><label class="field-label">采样步数</label><input type="number" id="studio-comfy-steps" class="input" min="1" max="80" /></div>
+              <div class="field-group"><label class="field-label">CFG 引导</label><input type="number" id="studio-comfy-cfg" class="input" step="0.5" min="1" max="20" /></div>
+            </div>
+          </details>
+        </div>
+
         <!-- 卡片 1：选择 OC 形象 -->
         <div class="card">
           <div class="card-head">
@@ -398,35 +441,33 @@
             <label class="field-label">ComfyUI 服务地址（局域网或内网穿透）</label>
             <div class="input-action-row">
               <input type="url" id="set-comfy-url" class="input" placeholder="http://192.168.1.100:8188" />
-              <button class="btn-soft sm" id="btn-test-comfy">测速连接</button>
+              <button class="btn-soft sm" id="btn-test-comfy">连接并同步</button>
             </div>
-            <div class="hint-text" id="comfy-test-result">电脑端启动 ComfyUI 时建议加上 --listen 以便手机同 Wi-Fi 访问</div>
+            <div class="hint-text" id="comfy-test-result">电脑端启动 ComfyUI 时加上 --listen 即可同 Wi-Fi 自动拉取底模、LoRA 与配方</div>
           </div>
           <div class="field-group">
             <label class="field-label">使用的工作流</label>
-            <select id="set-comfy-workflow" class="input">
-              <option value="builtin_sdxl">内置标准文生图工作流</option>
-            </select>
+            <div class="input-action-row">
+              <select id="set-comfy-workflow" class="input"><option value="builtin_sdxl">内置标准文生图工作流</option></select>
+              <button class="btn-danger-soft sm" id="btn-delete-comfy-wf" style="display:none;">删除</button>
+            </div>
           </div>
           <div class="field-group">
-            <label class="field-label">底模名称（使用内置工作流时生效）</label>
-            <input type="text" id="set-comfy-ckpt" class="input" list="comfy-ckpt-datalist" placeholder="点上方「测速连接」可自动拉取列表" />
-            <datalist id="comfy-ckpt-datalist"></datalist>
+            <label class="field-label">底模选择（自动兼容扩散模型与传统底模）</label>
+            <select id="set-comfy-ckpt" class="input"><option value="">点上方「连接并同步」自动拉取底模列表</option></select>
           </div>
           <div class="two-col">
-            <div class="field-group">
-              <label class="field-label">采样步数</label>
-              <input type="number" id="set-comfy-steps" class="input" min="1" max="80" />
-            </div>
-            <div class="field-group">
-              <label class="field-label">CFG 引导</label>
-              <input type="number" id="set-comfy-cfg" class="input" step="0.5" min="1" max="20" />
-            </div>
+            <div class="field-group"><label class="field-label">采样器</label><select id="set-comfy-sampler" class="input"></select></div>
+            <div class="field-group"><label class="field-label">调度器</label><select id="set-comfy-scheduler" class="input"></select></div>
+          </div>
+          <div class="two-col">
+            <div class="field-group"><label class="field-label">采样步数</label><input type="number" id="set-comfy-steps" class="input" min="1" max="80" /></div>
+            <div class="field-group"><label class="field-label">CFG 引导</label><input type="number" id="set-comfy-cfg" class="input" step="0.5" min="1" max="20" /></div>
           </div>
           <div class="field-group" style="margin-top:8px;">
             <input type="file" id="input-comfy-wf-file" accept=".json,application/json" hidden />
             <button class="btn-soft full" id="btn-import-comfy-wf">+ 导入自定义 ComfyUI 工作流 (API JSON)</button>
-            <div class="hint-text">支持在 JSON 中写 {{positive}} / {{negative}}，不写也会自动识别节点替换</div>
+            <div class="hint-text">支持 Anima / Krea2 / Moss 与 LoRA Manager 加载节点，导入后自动接管底模与 LoRA</div>
           </div>
         </div>
 
@@ -503,6 +544,52 @@
   </div>
 
   <!-- 全局轻提示 Toast -->
+  <!-- 弹窗：LoRA Manager 挑选器 -->
+  <div class="modal-backdrop" id="modal-lora-picker" style="display:none;">
+    <div class="modal-sheet tall no-bar">
+      <div class="modal-head"><h3>挑选 LoRA</h3><button class="icon-btn sm" data-close="modal-lora-picker">✕</button></div>
+      <div class="picker-toolbar">
+        <div class="input-action-row">
+          <input type="search" id="lora-search-input" class="input" placeholder="搜索 LoRA 名称、标签或触发词..." />
+          <button class="btn-soft sm" id="btn-refresh-loras">刷新</button>
+        </div>
+        <div class="filter-chip-row no-bar" id="lora-filter-row">
+          <button class="filter-chip active" data-bm="all">全部</button>
+          <button class="filter-chip" data-bm="fav">★ 收藏</button>
+          <button class="filter-chip" data-bm="Anima">Anima</button>
+          <button class="filter-chip" data-bm="Flux">Flux / Krea</button>
+          <button class="filter-chip" data-bm="Illustrious">Illustrious</button>
+          <button class="filter-chip" data-bm="SDXL">SDXL</button>
+        </div>
+        <div class="hint-text" id="lora-picker-status">正在读取本地 LoRA...</div>
+      </div>
+      <div class="modal-body picker-scroll no-bar"><div class="lm-card-grid" id="lora-picker-grid"></div></div>
+      <div class="modal-foot"><button class="btn-primary full" data-close="modal-lora-picker">选好了</button></div>
+    </div>
+  </div>
+
+  <!-- 弹窗：LoRA Manager 配方库 -->
+  <div class="modal-backdrop" id="modal-recipe-picker" style="display:none;">
+    <div class="modal-sheet tall no-bar">
+      <div class="modal-head"><h3>LoRA Manager 配方库</h3><button class="icon-btn sm" data-close="modal-recipe-picker">✕</button></div>
+      <div class="picker-toolbar">
+        <div class="input-action-row">
+          <input type="search" id="recipe-search-input" class="input" placeholder="搜索配方标题、底模或包含的 LoRA..." />
+          <button class="btn-soft sm" id="btn-refresh-recipes">刷新</button>
+        </div>
+        <div class="filter-chip-row no-bar" id="recipe-filter-row">
+          <button class="filter-chip active" data-bm="all">全部</button>
+          <button class="filter-chip" data-bm="Anima">Anima</button>
+          <button class="filter-chip" data-bm="Flux">Flux / Krea</button>
+          <button class="filter-chip" data-bm="Illustrious">Illustrious</button>
+          <button class="filter-chip" data-bm="SDXL">SDXL</button>
+        </div>
+        <div class="hint-text" id="recipe-picker-status">可一键「仅套用 LoRA」保留当前 OC，或「完整套用」</div>
+      </div>
+      <div class="modal-body picker-scroll no-bar"><div class="recipe-list" id="recipe-picker-grid"></div></div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <script type="module" src="js/app.js"></script>

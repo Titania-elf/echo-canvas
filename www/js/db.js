@@ -141,6 +141,7 @@ export const DEFAULT_SETTINGS = {
   comfy: {
     serverUrl: 'http://192.168.1.100:8188',
     checkpoint: '',
+    baseModelType: 'diffusion',
     workflowId: 'builtin_sdxl',
     steps: 26,
     cfg: 6.5,
@@ -148,6 +149,12 @@ export const DEFAULT_SETTINGS = {
     height: 1216,
     sampler: 'euler_ancestral',
     scheduler: 'normal',
+    selectedLoras: [],
+    cachedDiffusionModels: [],
+    cachedCheckpoints: [],
+    cachedSamplers: [],
+    cachedSchedulers: [],
+    hasLoraManager: false,
   },
   sites: {
     danbooruUser: '',

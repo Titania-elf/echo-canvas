@@ -2,7 +2,7 @@ import { db, DEFAULT_SETTINGS } from './db.js';
 import { compressImageFile, saveImageToSystemGallery, isNativeAndroid } from './native-bridge.js';
 import { reversePromptImage, fetchVisionModels } from './vision.js';
 import { generateWithNAI } from './engine-nai.js';
-import { generateWithComfyUI, testComfyConnection } from './engine-comfy.js';
+import { generateWithComfyUI, syncComfyEnvironment, fetchComfyLoras, fetchLoraManagerRecipes } from './engine-comfy.js';
 import {
   fetchDanbooruPosts,
   fetchPixivArtworks,
@@ -38,6 +38,10 @@ const state = {
   siteLoading: false,
   viewingSiteItem: null,
   pixivThumbCache: new Map(),
+  loraCatalog: [],
+  loraFilter: 'all',
+  recipeCatalog: [],
+  recipeFilter: 'all',
 };
 
 const $ = (id) => document.getElementById(id);
@@ -98,6 +102,11 @@ function updateEngineUI() {
     const ready = Boolean(state.settings.comfy.serverUrl?.trim());
     pill.textContent = ready ? 'ComfyUI 本地通道' : '点此配 ComfyUI';
     pill.classList.toggle('ok', ready);
+  }
+  const comfyCard = $('comfy-studio-card');
+  if (comfyCard) {
+    comfyCard.style.display = state.activeEngine === 'comfy' ? '' : 'none';
+    if (state.activeEngine === 'comfy') renderComfyStudioPanel();
   }
   updateCharRefVisibility();
   updatePromptPreview();
@@ -562,11 +571,13 @@ function openSettingsModal(defaultSubTab = 'vision') {
   $('set-nai-quality').checked = Boolean(s.nai.qualityToggle);
 
   $('set-comfy-url').value = s.comfy.serverUrl || '';
-  $('set-comfy-ckpt').value = s.comfy.checkpoint || '';
   $('set-comfy-steps').value = s.comfy.steps ?? 26;
   $('set-comfy-cfg').value = s.comfy.cfg ?? 6.5;
   renderWorkflowSelect();
   $('set-comfy-workflow').value = s.comfy.workflowId || 'builtin_sdxl';
+  updateDeleteWorkflowBtn();
+  populateComfyModelSelect($('set-comfy-ckpt'));
+  populateComfySamplerSelects();
 
   $('set-pixiv-cookie').value = s.sites.pixivCookie || '';
   $('set-pixiv-mirror').value = s.sites.pixivMirror || 'i.pixiv.re';
@@ -624,13 +635,258 @@ async function handleFetchVisionModels(silent = false) {
 }
 
 function renderWorkflowSelect() {
-  const sel = $('set-comfy-workflow');
-  const current = sel.value || state.settings.comfy.workflowId || 'builtin_sdxl';
-  sel.innerHTML = [
-    `<option value="builtin_sdxl">内置标准文生图工作流</option>`,
+  const opts = [
+    '<option value="builtin_sdxl">内置标准文生图工作流</option>',
     ...state.workflows.map((w) => `<option value="${w.id}">自定义：${escapeHtml(w.name)}</option>`),
   ].join('');
-  sel.value = current;
+  const targetId = state.settings.comfy.workflowId || 'builtin_sdxl';
+  for (const id of ['set-comfy-workflow', 'studio-comfy-workflow']) {
+    const sel = $(id);
+    if (!sel) continue;
+    sel.innerHTML = opts;
+    sel.value = [...sel.options].some((o) => o.value === targetId) ? targetId : 'builtin_sdxl';
+  }
+  updateDeleteWorkflowBtn();
+}
+
+function updateDeleteWorkflowBtn() {
+  const btn = $('btn-delete-comfy-wf');
+  const sel = $('set-comfy-workflow');
+  if (btn && sel) btn.style.display = sel.value && sel.value !== 'builtin_sdxl' ? '' : 'none';
+}
+
+function persistComfySettings() {
+  return db.setSetting('comfy', state.settings.comfy).catch(() => {});
+}
+
+function encodeComfyModelValue(type, name) { return name ? `${type || 'diffusion'}::${name}` : ''; }
+
+function decodeComfyModelValue(val) {
+  const raw = String(val || '');
+  if (raw.includes('::')) {
+    const idx = raw.indexOf('::');
+    return { type: raw.slice(0, idx) || 'diffusion', name: raw.slice(idx + 2) };
+  }
+  return { type: state.settings.comfy.baseModelType || 'diffusion', name: raw };
+}
+
+function populateComfyModelSelect(sel) {
+  if (!sel) return;
+  const c = state.settings.comfy;
+  const diffs = Array.isArray(c.cachedDiffusionModels) ? c.cachedDiffusionModels : [];
+  const ckpts = Array.isArray(c.cachedCheckpoints) ? c.cachedCheckpoints : [];
+  const curName = c.checkpoint || '';
+  const curVal = encodeComfyModelValue(c.baseModelType || 'diffusion', curName);
+  const parts = [];
+  if (!diffs.length && !ckpts.length) {
+    parts.push(curName ? `<option value="${escapeHtml(curVal)}">${escapeHtml(curName)}</option>` : '<option value="">点「同步电脑」自动拉取 Anima / Krea2 / Moss 等底模</option>');
+  } else {
+    parts.push('<option value="">不覆盖工作流自带底模</option>');
+    if (diffs.length) parts.push('<optgroup label="扩散模型 (Anima / Krea2 / Moss / UNET)">' + diffs.map((m) => `<option value="${escapeHtml(encodeComfyModelValue('diffusion', m))}">${escapeHtml(m)}</option>`).join('') + '</optgroup>');
+    if (ckpts.length) parts.push('<optgroup label="传统底模 (Checkpoint)">' + ckpts.map((m) => `<option value="${escapeHtml(encodeComfyModelValue('checkpoint', m))}">${escapeHtml(m)}</option>`).join('') + '</optgroup>');
+    if (curName && !diffs.includes(curName) && !ckpts.includes(curName)) parts.unshift(`<option value="${escapeHtml(curVal)}">当前：${escapeHtml(curName)}</option>`);
+  }
+  sel.innerHTML = parts.join('');
+  sel.value = [...sel.options].some((o) => o.value === curVal) ? curVal : sel.options[0]?.value || '';
+}
+
+function populateComfySamplerSelects() {
+  const c = state.settings.comfy;
+  const samplers = c.cachedSamplers?.length ? c.cachedSamplers : ['euler', 'euler_ancestral', 'dpmpp_2m', 'dpmpp_2m_sde', 'dpmpp_sde', 'res_multistep', 'uni_pc'];
+  const schedulers = c.cachedSchedulers?.length ? c.cachedSchedulers : ['normal', 'karras', 'exponential', 'sgm_uniform', 'simple', 'beta'];
+  const sHtml = samplers.map((x) => `<option value="${escapeHtml(x)}">${escapeHtml(x)}</option>`).join('');
+  const scHtml = schedulers.map((x) => `<option value="${escapeHtml(x)}">${escapeHtml(x)}</option>`).join('');
+  for (const id of ['studio-comfy-sampler', 'set-comfy-sampler']) { const el = $(id); if (el) { el.innerHTML = sHtml; el.value = samplers.includes(c.sampler) ? c.sampler : samplers[0]; } }
+  for (const id of ['studio-comfy-scheduler', 'set-comfy-scheduler']) { const el = $(id); if (el) { el.innerHTML = scHtml; el.value = schedulers.includes(c.scheduler) ? c.scheduler : schedulers[0]; } }
+}
+
+function renderStudioLoraList() {
+  const listEl = $('studio-lora-list');
+  const countEl = $('studio-lora-count');
+  if (!listEl) return;
+  const loras = Array.isArray(state.settings.comfy.selectedLoras) ? state.settings.comfy.selectedLoras : [];
+  if (countEl) countEl.textContent = `${loras.filter((l) => l.enabled !== false).length} 个已启用`;
+  if (!loras.length) {
+    listEl.innerHTML = '<div class="hint-text">尚未添加 LoRA，可点上方挑选或直接从 LoRA Manager 导入整套配方</div>';
+    return;
+  }
+  listEl.innerHTML = loras.map((l, idx) => {
+    const enabled = l.enabled !== false;
+    const val = Number(l.strength ?? 0.8);
+    const triggers = Array.isArray(l.triggerWords) ? l.triggerWords.slice(0, 4) : [];
+    return `<div class="lora-stack-item ${enabled ? '' : 'disabled'}" data-lora-idx="${idx}">
+      <div class="lora-stack-top">
+        <input type="checkbox" class="lora-enable-chk" ${enabled ? 'checked' : ''} />
+        <div class="lora-stack-name" title="${escapeHtml(l.name || l.fileName)}">${escapeHtml(l.name || l.fileName)}</div>
+        <span class="lora-stack-val">${val.toFixed(2)}</span>
+        <button class="lora-stack-rm" title="移除">✕</button>
+      </div>
+      <input type="range" class="lora-stack-slider" min="0" max="2" step="0.05" value="${val}" />
+      ${triggers.length ? '<div class="lora-trigger-row">' + triggers.map((tw) => `<button class="lora-trigger-chip" data-tw="${escapeHtml(tw)}">+ ${escapeHtml(tw)}</button>`).join('') + '</div>' : ''}
+    </div>`;
+  }).join('');
+  listEl.querySelectorAll('.lora-stack-item').forEach((row) => {
+    const idx = Number(row.dataset.loraIdx);
+    row.querySelector('.lora-enable-chk')?.addEventListener('change', (e) => { state.settings.comfy.selectedLoras[idx].enabled = e.target.checked; persistComfySettings(); renderStudioLoraList(); });
+    row.querySelector('.lora-stack-slider')?.addEventListener('input', (e) => { const v = Number(e.target.value); state.settings.comfy.selectedLoras[idx].strength = v; state.settings.comfy.selectedLoras[idx].clipStrength = v; row.querySelector('.lora-stack-val').textContent = v.toFixed(2); });
+    row.querySelector('.lora-stack-slider')?.addEventListener('change', () => persistComfySettings());
+    row.querySelector('.lora-stack-rm')?.addEventListener('click', () => { state.settings.comfy.selectedLoras.splice(idx, 1); persistComfySettings(); renderStudioLoraList(); });
+    row.querySelectorAll('.lora-trigger-chip').forEach((chip) => chip.addEventListener('click', () => {
+      const tw = chip.dataset.tw || '';
+      const extra = $('input-extra-tags');
+      const cur = extra.value.trim();
+      if (!cur.toLowerCase().includes(tw.toLowerCase())) { extra.value = cur ? `${cur}, ${tw}` : tw; updatePromptPreview(); showToast(`已将触发词「${tw}」加入补充描述`); }
+      else showToast('该触发词已在补充描述中');
+    }));
+  });
+}
+
+function renderComfyStudioPanel() {
+  renderWorkflowSelect();
+  populateComfyModelSelect($('studio-comfy-model'));
+  populateComfySamplerSelects();
+  const c = state.settings.comfy;
+  if ($('studio-comfy-steps')) $('studio-comfy-steps').value = c.steps ?? 26;
+  if ($('studio-comfy-cfg')) $('studio-comfy-cfg').value = c.cfg ?? 6.5;
+  renderStudioLoraList();
+}
+
+async function handleSyncComfy(fromSettings = false) {
+  const url = fromSettings ? $('set-comfy-url').value.trim() : (state.settings.comfy.serverUrl || '').trim();
+  if (!url) { showToast('请先在设置中填写 ComfyUI 地址'); if (!fromSettings) openSettingsModal('comfy'); return; }
+  const resultEl = $('comfy-test-result');
+  const quickBtn = $('btn-comfy-quick-sync');
+  if (fromSettings && resultEl) resultEl.textContent = '正在连接并同步电脑里的底模与插件...';
+  if (quickBtn) { quickBtn.disabled = true; quickBtn.textContent = '同步中...'; }
+  try {
+    const res = await syncComfyEnvironment(url);
+    Object.assign(state.settings.comfy, { serverUrl: url, cachedDiffusionModels: res.diffusionModels, cachedCheckpoints: res.checkpoints, cachedSamplers: res.samplers, cachedSchedulers: res.schedulers, hasLoraManager: res.hasLoraManager });
+    if (!state.settings.comfy.checkpoint) {
+      if (res.diffusionModels.length) { state.settings.comfy.checkpoint = res.diffusionModels[0]; state.settings.comfy.baseModelType = 'diffusion'; }
+      else if (res.checkpoints.length) { state.settings.comfy.checkpoint = res.checkpoints[0]; state.settings.comfy.baseModelType = 'checkpoint'; }
+    }
+    await persistComfySettings();
+    populateComfyModelSelect($('set-comfy-ckpt'));
+    renderComfyStudioPanel();
+    const lmText = res.hasLoraManager ? '已检测到 LoRA Manager' : '未检测到 LoRA Manager（仅使用原生 LoRA）';
+    if (resultEl) resultEl.textContent = `连接成功：${res.deviceName}（扩散模型 ${res.diffusionModels.length} 个、传统底模 ${res.checkpoints.length} 个，${lmText}）`;
+    showToast(`已同步 ${res.diffusionModels.length + res.checkpoints.length} 个底模`);
+  } catch (err) {
+    if (fromSettings && resultEl) resultEl.textContent = `连接失败：${err.message}`;
+    showToast('无法连接 ComfyUI，请检查地址与同 Wi-Fi 状态', 3400);
+  } finally {
+    if (quickBtn) { quickBtn.disabled = false; quickBtn.textContent = '同步电脑'; }
+  }
+}
+
+async function openLoraPicker() {
+  if (!state.settings.comfy.serverUrl?.trim()) { showToast('请先在设置里填好本地 ComfyUI 地址'); openSettingsModal('comfy'); return; }
+  $('modal-lora-picker').style.display = 'flex';
+  await loadLoraPickerList();
+}
+
+async function loadLoraPickerList() {
+  const statusEl = $('lora-picker-status'), grid = $('lora-picker-grid');
+  statusEl.textContent = '正在从电脑拉取 LoRA 列表...'; grid.innerHTML = '';
+  try {
+    const search = $('lora-search-input').value.trim();
+    const favoritesOnly = state.loraFilter === 'fav';
+    const baseModel = !favoritesOnly && state.loraFilter !== 'all' ? state.loraFilter : '';
+    const res = await fetchComfyLoras(state.settings.comfy.serverUrl, { search, baseModel, favoritesOnly });
+    state.loraCatalog = res.items;
+    statusEl.textContent = res.source === 'lora_manager' ? `已从 LoRA Manager 加载 ${res.items.length} 个 LoRA（点击卡片即可叠戴或取消）` : `已从 ComfyUI 原生目录加载 ${res.items.length} 个 LoRA`;
+    renderLoraPickerGrid();
+  } catch (err) { statusEl.textContent = `拉取失败：${err.message}`; }
+}
+
+function renderLoraPickerGrid() {
+  const grid = $('lora-picker-grid');
+  if (!state.loraCatalog.length) { grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;">没有找到匹配的 LoRA，试试切换筛选或清空搜索词</div>'; return; }
+  const selectedKeys = new Set((state.settings.comfy.selectedLoras || []).map((l) => (l.fileName || l.name || '').toLowerCase()));
+  grid.innerHTML = state.loraCatalog.map((item, idx) => {
+    const isSel = selectedKeys.has((item.fileName || item.name || '').toLowerCase());
+    return `<div class="lm-card ${isSel ? 'selected' : ''}" data-idx="${idx}">
+      <div class="lm-card-thumb">
+        ${item.previewUrl ? `<img src="${escapeHtml(item.previewUrl)}" alt="${escapeHtml(item.name)}" loading="lazy" />` : '<div class="lm-card-placeholder">暂无预览图</div>'}
+        ${item.baseModel ? `<span class="lm-card-badge">${escapeHtml(item.baseModel)}</span>` : ''}
+        ${isSel ? '<span class="lm-card-check">✓</span>' : ''}
+      </div>
+      <div class="lm-card-body"><div class="lm-card-title">${item.favorite ? '★ ' : ''}${escapeHtml(item.name)}</div></div>
+    </div>`;
+  }).join('');
+  grid.querySelectorAll('.lm-card').forEach((card) => card.addEventListener('click', () => {
+    const item = state.loraCatalog[Number(card.dataset.idx)]; if (!item) return;
+    const key = (item.fileName || item.name || '').toLowerCase();
+    const list = state.settings.comfy.selectedLoras || [];
+    const existIdx = list.findIndex((l) => (l.fileName || l.name || '').toLowerCase() === key);
+    if (existIdx >= 0) list.splice(existIdx, 1);
+    else list.push({ name: item.name, fileName: item.fileName, rawFileName: item.rawFileName, strength: item.strength || 0.8, clipStrength: item.strength || 0.8, enabled: true, triggerWords: item.triggerWords || [], previewUrl: item.previewUrl || '', baseModel: item.baseModel || '' });
+    state.settings.comfy.selectedLoras = list;
+    persistComfySettings(); renderLoraPickerGrid(); renderStudioLoraList();
+  }));
+}
+
+async function openRecipePicker() {
+  if (!state.settings.comfy.serverUrl?.trim()) { showToast('请先在设置里填好本地 ComfyUI 地址'); openSettingsModal('comfy'); return; }
+  $('modal-recipe-picker').style.display = 'flex';
+  await loadRecipePickerList();
+}
+
+async function loadRecipePickerList() {
+  const statusEl = $('recipe-picker-status'), grid = $('recipe-picker-grid');
+  statusEl.textContent = '正在从 LoRA Manager 拉取你的配方...'; grid.innerHTML = '';
+  try {
+    const search = $('recipe-search-input').value.trim();
+    const baseModel = state.recipeFilter !== 'all' ? state.recipeFilter : '';
+    const res = await fetchLoraManagerRecipes(state.settings.comfy.serverUrl, { search, baseModel });
+    state.recipeCatalog = res.items;
+    statusEl.textContent = `已加载 ${res.items.length} 套配方（点「仅套用 LoRA」可保留当前 OC）`;
+    renderRecipePickerGrid();
+  } catch (err) { statusEl.textContent = err.message; }
+}
+
+function renderRecipePickerGrid() {
+  const grid = $('recipe-picker-grid');
+  if (!state.recipeCatalog.length) { grid.innerHTML = '<div class="empty-state">暂未找到配方，请确认已在电脑的 LoRA Manager 中保存过配方</div>'; return; }
+  grid.innerHTML = state.recipeCatalog.map((r, idx) => {
+    const pills = (r.loras || []).map((l) => `<span class="recipe-lora-pill ${l.missing ? 'missing' : ''}">${l.missing ? '缺 ' : ''}${escapeHtml(l.name)} : ${Number(l.strength).toFixed(2)}</span>`).join('');
+    return `<div class="recipe-card" data-ridx="${idx}">
+      <div class="recipe-thumb">${r.previewUrl ? `<img src="${escapeHtml(r.previewUrl)}" alt="${escapeHtml(r.title)}" loading="lazy" />` : '<div class="lm-card-placeholder">无图</div>'}</div>
+      <div class="recipe-info">
+        <div class="recipe-title-row"><div class="recipe-title">${escapeHtml(r.title)}</div>${r.baseModel ? `<span class="meta-tag">${escapeHtml(r.baseModel)}</span>` : ''}</div>
+        <div class="recipe-loras">${pills || '<span class="hint-text">无 LoRA 记录</span>'}</div>
+        <div class="recipe-actions"><button class="btn-soft sm btn-apply-recipe-loras">仅套用 LoRA</button><button class="btn-primary sm btn-apply-recipe-full">完整套用</button></div>
+      </div>
+    </div>`;
+  }).join('');
+  grid.querySelectorAll('.recipe-card').forEach((card) => {
+    const recipe = state.recipeCatalog[Number(card.dataset.ridx)]; if (!recipe) return;
+    card.querySelector('.btn-apply-recipe-loras')?.addEventListener('click', () => applyRecipe(recipe, 'loras'));
+    card.querySelector('.btn-apply-recipe-full')?.addEventListener('click', () => applyRecipe(recipe, 'full'));
+  });
+}
+
+function applyRecipe(recipe, mode = 'loras') {
+  const validLoras = (recipe.loras || []).filter((l) => !l.missing);
+  const missingCount = (recipe.loras || []).length - validLoras.length;
+  state.settings.comfy.selectedLoras = validLoras.map((l) => ({ name: l.name, fileName: l.fileName, rawFileName: l.rawFileName, strength: l.strength, clipStrength: l.clipStrength, enabled: l.enabled !== false, triggerWords: l.triggerWords || [], previewUrl: l.previewUrl || '', baseModel: recipe.baseModel || '' }));
+  if (mode === 'full') {
+    if (recipe.prompt) $('input-scene-tags').value = recipe.prompt;
+    if (recipe.steps) state.settings.comfy.steps = recipe.steps;
+    if (recipe.cfg) state.settings.comfy.cfg = recipe.cfg;
+    if (recipe.sampler) state.settings.comfy.sampler = recipe.sampler;
+    if (recipe.scheduler) state.settings.comfy.scheduler = recipe.scheduler;
+    if (recipe.checkpoint) {
+      const mDiff = (state.settings.comfy.cachedDiffusionModels || []).find((m) => m.toLowerCase().includes(recipe.checkpoint.toLowerCase()));
+      const mCkpt = (state.settings.comfy.cachedCheckpoints || []).find((m) => m.toLowerCase().includes(recipe.checkpoint.toLowerCase()));
+      if (mDiff) { state.settings.comfy.checkpoint = mDiff; state.settings.comfy.baseModelType = 'diffusion'; }
+      else if (mCkpt) { state.settings.comfy.checkpoint = mCkpt; state.settings.comfy.baseModelType = 'checkpoint'; }
+    }
+    updatePromptPreview();
+  }
+  persistComfySettings(); renderComfyStudioPanel(); $('modal-recipe-picker').style.display = 'none';
+  const warn = missingCount > 0 ? `（跳过 ${missingCount} 个本地缺失 LoRA）` : '';
+  showToast(mode === 'full' ? `已完整套用配方「${recipe.title}」${warn}` : `已套用配方中的 ${validLoras.length} 个 LoRA${warn}`, 3200);
 }
 
 /* ==================== 核心动作：视觉反推 & 双引擎生图 ==================== */
@@ -990,23 +1246,34 @@ function bindEvents() {
   $('set-vision-key').addEventListener('blur', maybeAutoFetchVisionModels);
   $('set-vision-url').addEventListener('blur', maybeAutoFetchVisionModels);
 
-  $('btn-test-comfy').addEventListener('click', async () => {
-    const url = $('set-comfy-url').value.trim();
-    $('comfy-test-result').textContent = '正在测试连接...';
-    try {
-      const res = await testComfyConnection(url);
-      const dl = $('comfy-ckpt-datalist');
-      dl.innerHTML = res.checkpoints.map((c) => `<option value="${escapeHtml(c)}"></option>`).join('');
-      if (res.checkpoints.length && !$('set-comfy-ckpt').value.trim()) {
-        $('set-comfy-ckpt').value = res.checkpoints[0];
-      }
-      $('comfy-test-result').textContent = `连接成功：${res.deviceName}（检测到 ${res.checkpoints.length} 个底模）`;
-      showToast('本地 ComfyUI 连接成功');
-    } catch (err) {
-      $('comfy-test-result').textContent = `连接失败：${err.message}`;
-      showToast('无法连接 ComfyUI，请检查地址与同 Wi-Fi 状态', 3400);
-    }
+  $('btn-test-comfy').addEventListener('click', () => handleSyncComfy(true));
+  $('btn-comfy-quick-sync').addEventListener('click', () => handleSyncComfy(false));
+  $('btn-studio-import-wf').addEventListener('click', () => $('input-comfy-wf-file').click());
+  $('studio-comfy-workflow').addEventListener('change', (e) => { state.settings.comfy.workflowId = e.target.value; $('set-comfy-workflow').value = e.target.value; updateDeleteWorkflowBtn(); persistComfySettings(); });
+  $('set-comfy-workflow').addEventListener('change', () => updateDeleteWorkflowBtn());
+  $('btn-delete-comfy-wf').addEventListener('click', async () => {
+    const id = $('set-comfy-workflow').value;
+    if (!id || id === 'builtin_sdxl') return;
+    await db.deleteWorkflow(id);
+    state.workflows = await db.listWorkflows();
+    state.settings.comfy.workflowId = 'builtin_sdxl';
+    await persistComfySettings();
+    renderWorkflowSelect();
+    showToast('已删除该自定义工作流');
   });
+  $('studio-comfy-model').addEventListener('change', (e) => { const { type, name } = decodeComfyModelValue(e.target.value); state.settings.comfy.checkpoint = name; state.settings.comfy.baseModelType = type; persistComfySettings(); });
+  $('studio-comfy-sampler').addEventListener('change', (e) => { state.settings.comfy.sampler = e.target.value; persistComfySettings(); });
+  $('studio-comfy-scheduler').addEventListener('change', (e) => { state.settings.comfy.scheduler = e.target.value; persistComfySettings(); });
+  $('studio-comfy-steps').addEventListener('change', (e) => { state.settings.comfy.steps = Math.min(80, Math.max(1, Number(e.target.value) || 26)); persistComfySettings(); });
+  $('studio-comfy-cfg').addEventListener('change', (e) => { state.settings.comfy.cfg = Math.min(20, Math.max(1, Number(e.target.value) || 6.5)); persistComfySettings(); });
+  $('btn-open-lora-picker').addEventListener('click', openLoraPicker);
+  $('btn-refresh-loras').addEventListener('click', loadLoraPickerList);
+  $('lora-search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadLoraPickerList(); });
+  $('lora-filter-row').querySelectorAll('.filter-chip').forEach((chip) => chip.addEventListener('click', () => { $('lora-filter-row').querySelectorAll('.filter-chip').forEach((c) => c.classList.remove('active')); chip.classList.add('active'); state.loraFilter = chip.dataset.bm || 'all'; loadLoraPickerList(); }));
+  $('btn-open-recipe-picker').addEventListener('click', openRecipePicker);
+  $('btn-refresh-recipes').addEventListener('click', loadRecipePickerList);
+  $('recipe-search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadRecipePickerList(); });
+  $('recipe-filter-row').querySelectorAll('.filter-chip').forEach((chip) => chip.addEventListener('click', () => { $('recipe-filter-row').querySelectorAll('.filter-chip').forEach((c) => c.classList.remove('active')); chip.classList.add('active'); state.recipeFilter = chip.dataset.bm || 'all'; loadRecipePickerList(); }));
 
   $('btn-import-comfy-wf').addEventListener('click', () => $('input-comfy-wf-file').click());
   $('input-comfy-wf-file').addEventListener('change', async (e) => {
@@ -1020,9 +1287,10 @@ function bindEvents() {
         jsonText: text,
       });
       state.workflows = await db.listWorkflows();
+      state.settings.comfy.workflowId = saved.id;
+      await persistComfySettings();
       renderWorkflowSelect();
-      $('set-comfy-workflow').value = saved.id;
-      showToast(`已导入工作流「${saved.name}」`);
+      showToast(`已导入并切换到工作流「${saved.name}」`);
     } catch {
       showToast('导入失败：请选择 ComfyUI 导出的有效 API JSON 文件');
     }
@@ -1047,11 +1315,15 @@ function bindEvents() {
       ucPreset: $('set-nai-uc').value,
       qualityToggle: $('set-nai-quality').checked,
     };
+    const decodedModel = decodeComfyModelValue($('set-comfy-ckpt').value);
     state.settings.comfy = {
       ...state.settings.comfy,
       serverUrl: $('set-comfy-url').value.trim(),
       workflowId: $('set-comfy-workflow').value,
-      checkpoint: $('set-comfy-ckpt').value.trim(),
+      checkpoint: decodedModel.name,
+      baseModelType: decodedModel.type,
+      sampler: $('set-comfy-sampler').value || state.settings.comfy.sampler,
+      scheduler: $('set-comfy-scheduler').value || state.settings.comfy.scheduler,
       steps: Number($('set-comfy-steps').value) || 26,
       cfg: Number($('set-comfy-cfg').value) || 6.5,
     };

@@ -4,312 +4,343 @@ function normalizeHost(url) {
   return (url || '').trim().replace(/\/+$/, '');
 }
 
-/**
- * 测试本地 ComfyUI 连通性并读取已安装的底模列表
- */
-export async function testComfyConnection(serverUrl) {
-  const host = normalizeHost(serverUrl);
-  if (!host) {
-    throw new Error('请先填写 ComfyUI 服务器地址（例如 http://192.168.1.100:8188）');
-  }
-  const stats = await smartHttpJson({
-    url: `${host}/system_stats`,
-    method: 'GET',
-    timeoutMs: 8000,
-  });
-
-  let checkpoints = [];
-  try {
-    const info = await smartHttpJson({
-      url: `${host}/object_info/CheckpointLoaderSimple`,
-      method: 'GET',
-      timeoutMs: 8000,
-    });
-    const list = info?.CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0];
-    if (Array.isArray(list)) {
-      checkpoints = list;
-    }
-  } catch {
-    // Checkpoint list optional if custom workflow is used
-  }
-
-  const deviceName = stats?.devices?.[0]?.name || 'ComfyUI 已在线';
-  return { ok: true, deviceName, checkpoints };
+function resolveAssetUrl(host, rawUrl) {
+  const u = (rawUrl || '').trim();
+  if (!u) return '';
+  if (/^https?:\/\//i.test(u) || u.startsWith('data:')) return u;
+  return `${host}${u.startsWith('/') ? '' : '/'}${u}`;
 }
 
-/**
- * 内置标准 SDXL / 二次元底模 API 工作流
- */
-export function buildDefaultComfyWorkflow({
-  checkpoint,
-  positive,
-  negative,
-  width,
-  height,
-  steps,
-  cfg,
-  seed,
-  sampler,
-  scheduler,
-}) {
+function normalizeTriggerWords(raw) {
+  if (Array.isArray(raw)) return raw.map((x) => String(x || '').trim()).filter(Boolean);
+  if (typeof raw === 'string' && raw.trim()) return raw.split(/[,，\n]/).map((x) => x.trim()).filter(Boolean);
+  return [];
+}
+
+function stripExt(name) {
+  return String(name || '').replace(/\.(safetensors|ckpt|pt|pth|bin)$/i, '');
+}
+
+export async function syncComfyEnvironment(serverUrl) {
+  const host = normalizeHost(serverUrl);
+  if (!host) throw new Error('请先填写 ComfyUI 服务器地址（例如 http://192.168.1.100:8188）');
+  const stats = await smartHttpJson({ url: `${host}/system_stats`, method: 'GET', timeoutMs: 8000 });
+  const safeJson = async (path, timeoutMs = 8000) => {
+    try { return await smartHttpJson({ url: `${host}${path}`, method: 'GET', timeoutMs }); } catch { return null; }
+  };
+  const [unetInfo, ckptInfo, ksamplerInfo, loraInfo, diffusionListApi, ckptListApi, lmProbe] = await Promise.all([
+    safeJson('/object_info/UNETLoader'),
+    safeJson('/object_info/CheckpointLoaderSimple'),
+    safeJson('/object_info/KSampler'),
+    safeJson('/object_info/LoraLoader'),
+    safeJson('/models/diffusion_models'),
+    safeJson('/models/checkpoints'),
+    safeJson('/api/lm/loras/list?page=1&page_size=1'),
+  ]);
+  const diffusionSet = new Set();
+  const unetList = unetInfo?.UNETLoader?.input?.required?.unet_name?.[0];
+  if (Array.isArray(unetList)) unetList.forEach((m) => diffusionSet.add(String(m)));
+  if (Array.isArray(diffusionListApi)) diffusionListApi.forEach((m) => diffusionSet.add(String(m)));
+  const ckptSet = new Set();
+  const ckptList = ckptInfo?.CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0];
+  if (Array.isArray(ckptList)) ckptList.forEach((m) => ckptSet.add(String(m)));
+  if (Array.isArray(ckptListApi)) ckptListApi.forEach((m) => ckptSet.add(String(m)));
+  const samplers = Array.isArray(ksamplerInfo?.KSampler?.input?.required?.sampler_name?.[0])
+    ? ksamplerInfo.KSampler.input.required.sampler_name[0]
+    : ['euler', 'euler_ancestral', 'dpmpp_2m', 'dpmpp_2m_sde', 'dpmpp_sde', 'res_multistep', 'uni_pc'];
+  const schedulers = Array.isArray(ksamplerInfo?.KSampler?.input?.required?.scheduler?.[0])
+    ? ksamplerInfo.KSampler.input.required.scheduler[0]
+    : ['normal', 'karras', 'exponential', 'sgm_uniform', 'simple', 'beta'];
+  const nativeLoras = Array.isArray(loraInfo?.LoraLoader?.input?.required?.lora_name?.[0]) ? loraInfo.LoraLoader.input.required.lora_name[0] : [];
+  const hasLoraManager = Boolean(lmProbe && (Array.isArray(lmProbe.items) || Array.isArray(lmProbe.data) || Array.isArray(lmProbe)));
   return {
-    '3': {
-      class_type: 'KSampler',
-      inputs: {
-        seed,
-        steps,
-        cfg,
-        sampler_name: sampler || 'euler_ancestral',
-        scheduler: scheduler || 'normal',
-        denoise: 1,
-        model: ['4', 0],
-        positive: ['6', 0],
-        negative: ['7', 0],
-        latent_image: ['5', 0],
-      },
-    },
-    '4': {
-      class_type: 'CheckpointLoaderSimple',
-      inputs: {
-        ckpt_name: checkpoint,
-      },
-    },
-    '5': {
-      class_type: 'EmptyLatentImage',
-      inputs: {
-        width,
-        height,
-        batch_size: 1,
-      },
-    },
-    '6': {
-      class_type: 'CLIPTextEncode',
-      inputs: {
-        text: positive,
-        clip: ['4', 1],
-      },
-    },
-    '7': {
-      class_type: 'CLIPTextEncode',
-      inputs: {
-        text: negative,
-        clip: ['4', 1],
-      },
-    },
-    '8': {
-      class_type: 'VAEDecode',
-      inputs: {
-        samples: ['3', 0],
-        vae: ['4', 2],
-      },
-    },
-    '9': {
-      class_type: 'SaveImage',
-      inputs: {
-        filename_prefix: 'HuishengHuijing',
-        images: ['8', 0],
-      },
-    },
+    ok: true,
+    deviceName: stats?.devices?.[0]?.name || 'ComfyUI 已在线',
+    diffusionModels: [...diffusionSet].sort((a, b) => a.localeCompare(b)),
+    checkpoints: [...ckptSet].sort((a, b) => a.localeCompare(b)),
+    samplers, schedulers, nativeLoras, hasLoraManager,
   };
 }
 
-/**
- * 将提示词、尺寸与参数智能注入用户导入的自定义 ComfyUI API 工作流 JSON
- */
+export async function testComfyConnection(serverUrl) { return syncComfyEnvironment(serverUrl); }
+
+export async function fetchComfyLoras(serverUrl, { search = '', baseModel = '', favoritesOnly = false, pageSize = 120 } = {}) {
+  const host = normalizeHost(serverUrl);
+  if (!host) throw new Error('请先填写 ComfyUI 服务器地址');
+  const params = new URLSearchParams({ page: '1', page_size: String(pageSize) });
+  if (search.trim()) params.set('search', search.trim());
+  if (baseModel && baseModel !== 'all') params.set('base_model', baseModel);
+  if (favoritesOnly) params.set('favorites_only', 'true');
+  for (const ep of [`/api/lm/loras/list?${params}`, `/api/lm/loras?${params}`]) {
+    try {
+      const data = await smartHttpJson({ url: `${host}${ep}`, method: 'GET', timeoutMs: 12000 });
+      const rawItems = Array.isArray(data?.items) ? data.items : Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : null;
+      if (rawItems) {
+        const items = rawItems.map((it) => {
+          const fileName = String(it.file_name || it.filename || it.name || '').trim();
+          const modelName = String(it.model_name || it.name || stripExt(fileName)).trim();
+          const recStrength = Number(it.usage_tips_strength ?? it.strength ?? it.default_strength ?? 0.8);
+          return {
+            source: 'lora_manager',
+            id: String(it.sha256 || fileName || modelName),
+            name: modelName || stripExt(fileName),
+            fileName: stripExt(fileName) || modelName,
+            rawFileName: fileName,
+            relPath: String(it.file_path || it.relative_path || '').trim(),
+            baseModel: String(it.base_model || it.baseModel || '').trim(),
+            previewUrl: resolveAssetUrl(host, it.preview_url || it.previewUrl || it.file_url || ''),
+            triggerWords: normalizeTriggerWords(it.civitai?.trainedWords || it.trainedWords || it.trigger_words || it.triggerWords),
+            favorite: Boolean(it.favorite),
+            strength: Number.isFinite(recStrength) && recStrength > 0 ? recStrength : 0.8,
+            tags: Array.isArray(it.tags) ? it.tags : [],
+          };
+        });
+        return { source: 'lora_manager', items, total: Number(data?.total ?? items.length) };
+      }
+    } catch {}
+  }
+  const info = await smartHttpJson({ url: `${host}/object_info/LoraLoader`, method: 'GET', timeoutMs: 10000 });
+  const list = info?.LoraLoader?.input?.required?.lora_name?.[0];
+  let items = (Array.isArray(list) ? list : []).map((raw) => ({
+    source: 'native', id: String(raw), name: stripExt(String(raw).split(/[\\/]/).pop()),
+    fileName: stripExt(String(raw)), rawFileName: String(raw), relPath: String(raw),
+    baseModel: '', previewUrl: '', triggerWords: [], favorite: false, strength: 0.8, tags: [],
+  }));
+  if (search.trim()) {
+    const q = search.trim().toLowerCase();
+    items = items.filter((x) => x.name.toLowerCase().includes(q) || x.rawFileName.toLowerCase().includes(q));
+  }
+  return { source: 'native', items, total: items.length };
+}
+
+export async function fetchLoraManagerRecipes(serverUrl, { search = '', baseModel = '', pageSize = 80 } = {}) {
+  const host = normalizeHost(serverUrl);
+  if (!host) throw new Error('请先填写 ComfyUI 服务器地址');
+  const params = new URLSearchParams({ page: '1', page_size: String(pageSize) });
+  if (search.trim()) params.set('search', search.trim());
+  if (baseModel && baseModel !== 'all') params.set('base_model', baseModel);
+  let lastErr = null;
+  for (const ep of [`/api/lm/recipes?${params}`, `/api/lm/recipes/list?${params}`]) {
+    try {
+      const data = await smartHttpJson({ url: `${host}${ep}`, method: 'GET', timeoutMs: 12000 });
+      const rawItems = Array.isArray(data?.items) ? data.items : Array.isArray(data?.recipes) ? data.recipes : Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : null;
+      if (rawItems) {
+        const items = rawItems.map((r) => {
+          const gen = r.gen_params || r.genParams || r.metadata || {};
+          const loras = (Array.isArray(r.loras) ? r.loras : []).map((l) => {
+            const fn = String(l.file_name || l.filename || l.name || '').trim();
+            if (!fn) return null;
+            const strength = Number(l.strength ?? l.weight ?? l.model_strength ?? 0.8);
+            const clipStrength = Number(l.clip_strength ?? l.clipStrength ?? strength);
+            const missing = l.inLibrary === false || l.in_library === false || l.isMissing === true || l.is_missing === true;
+            return {
+              name: String(l.modelName || l.model_name || stripExt(fn)).trim(),
+              fileName: stripExt(fn), rawFileName: fn,
+              strength: Number.isFinite(strength) ? strength : 0.8,
+              clipStrength: Number.isFinite(clipStrength) ? clipStrength : (Number.isFinite(strength) ? strength : 0.8),
+              enabled: l.active !== false, missing,
+              triggerWords: normalizeTriggerWords(l.trigger_words || l.triggerWords),
+              previewUrl: resolveAssetUrl(host, l.preview_url || ''),
+            };
+          }).filter(Boolean);
+          return {
+            id: String(r.id || r.fingerprint || r.title || Math.random().toString(36).slice(2)),
+            title: String(r.title || r.name || '未命名配方').trim(),
+            baseModel: String(r.base_model || r.baseModel || gen.base_model || '').trim(),
+            previewUrl: resolveAssetUrl(host, r.file_url || r.preview_url || r.image_url || ''),
+            loras,
+            prompt: String(gen.prompt || r.prompt || '').trim(),
+            negativePrompt: String(gen.negative_prompt || gen.negativePrompt || r.negative_prompt || '').trim(),
+            steps: Number(gen.steps) || null,
+            cfg: Number(gen.cfg_scale ?? gen.cfg) || null,
+            sampler: String(gen.sampler || gen.sampler_name || '').trim(),
+            scheduler: String(gen.scheduler || '').trim(),
+            checkpoint: String(r.checkpoint?.file_name || r.checkpoint?.name || gen.checkpoint || gen.model || '').trim(),
+            tags: Array.isArray(r.tags) ? r.tags : [],
+          };
+        });
+        return { items, total: Number(data?.total ?? items.length) };
+      }
+    } catch (err) { lastErr = err; }
+  }
+  throw new Error(lastErr ? `未能读取到 LoRA Manager 配方，请确认电脑端已安装并启用 ComfyUI-Lora-Manager（${lastErr.message}）` : '未能读取到 LoRA Manager 配方列表');
+}
+
+export function formatLoraManagerSyntax(selectedLoras = []) {
+  return selectedLoras.filter((l) => l && l.enabled !== false && (l.fileName || l.rawFileName || l.name)).map((l) => {
+    const name = stripExt(l.fileName || l.rawFileName || l.name);
+    const strength = Number(l.strength ?? 0.8);
+    const s = Number.isFinite(strength) ? Number(strength.toFixed(2)) : 0.8;
+    const clip = l.clipStrength != null ? Number(l.clipStrength) : s;
+    return Number.isFinite(clip) && Math.abs(clip - s) > 0.001 ? `<lora:${name}:${s}:${Number(clip.toFixed(2))}>` : `<lora:${name}:${s}>`;
+  }).join(' ');
+}
+
+export function buildDefaultComfyWorkflow({ checkpoint, selectedLoras = [], positive, negative, width, height, steps, cfg, seed, sampler, scheduler }) {
+  const graph = {
+    '4': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: checkpoint } },
+    '5': { class_type: 'EmptyLatentImage', inputs: { width, height, batch_size: 1 } },
+  };
+  let modelRef = ['4', 0], clipRef = ['4', 1];
+  (selectedLoras || []).filter((l) => l && l.enabled !== false && (l.rawFileName || l.fileName)).forEach((lora, idx) => {
+    const nodeId = String(100 + idx);
+    const loraFile = lora.rawFileName || (lora.fileName.endsWith('.safetensors') ? lora.fileName : `${lora.fileName}.safetensors`);
+    const strength = Number(lora.strength ?? 0.8);
+    graph[nodeId] = {
+      class_type: 'LoraLoader',
+      inputs: { lora_name: loraFile, strength_model: Number.isFinite(strength) ? strength : 0.8, strength_clip: Number.isFinite(lora.clipStrength) ? Number(lora.clipStrength) : (Number.isFinite(strength) ? strength : 0.8), model: modelRef, clip: clipRef },
+    };
+    modelRef = [nodeId, 0]; clipRef = [nodeId, 1];
+  });
+  graph['6'] = { class_type: 'CLIPTextEncode', inputs: { text: positive, clip: clipRef } };
+  graph['7'] = { class_type: 'CLIPTextEncode', inputs: { text: negative, clip: clipRef } };
+  graph['3'] = { class_type: 'KSampler', inputs: { seed, steps, cfg, sampler_name: sampler || 'euler_ancestral', scheduler: scheduler || 'normal', denoise: 1, model: modelRef, positive: ['6', 0], negative: ['7', 0], latent_image: ['5', 0] } };
+  graph['8'] = { class_type: 'VAEDecode', inputs: { samples: ['3', 0], vae: ['4', 2] } };
+  graph['9'] = { class_type: 'SaveImage', inputs: { filename_prefix: 'HuishengHuijing', images: ['8', 0] } };
+  return graph;
+}
+
 function injectCustomWorkflow(jsonText, params) {
   let workflow;
-  try {
-    workflow = JSON.parse(jsonText);
-  } catch {
-    throw new Error('自定义 ComfyUI 工作流 JSON 格式有误，请在 ComfyUI 中使用「导出 (API 格式)」');
-  }
-
-  let hasPlaceholder = false;
+  try { workflow = JSON.parse(jsonText); } catch { throw new Error('自定义 ComfyUI 工作流 JSON 格式有误，请在 ComfyUI 中使用「导出 (API 格式)」'); }
+  const loraSyntax = formatLoraManagerSyntax(params.selectedLoras || []);
   const serialized = JSON.stringify(workflow);
-  if (serialized.includes('{{positive}}') || serialized.includes('{{negative}}')) {
-    hasPlaceholder = true;
-  }
-
-  const walkReplace = (obj) => {
-    if (Array.isArray(obj)) return obj.map(walkReplace);
-    if (obj && typeof obj === 'object') {
-      const out = {};
-      for (const [k, v] of Object.entries(obj)) {
-        out[k] = walkReplace(v);
-      }
-      return out;
-    }
-    if (typeof obj === 'string') {
-      if (obj === '{{width}}') return params.width;
-      if (obj === '{{height}}') return params.height;
-      if (obj === '{{steps}}') return params.steps;
-      if (obj === '{{cfg}}') return params.cfg;
-      if (obj === '{{seed}}') return params.seed;
-      return obj
-        .replaceAll('{{positive}}', params.positive)
-        .replaceAll('{{negative}}', params.negative);
-    }
-    return obj;
-  };
-
+  const hasPlaceholder = ['{{positive}}', '{{negative}}', '{{loras}}', '{{checkpoint}}', '{{model}}'].some((t) => serialized.includes(t));
   if (hasPlaceholder) {
-    return walkReplace(workflow);
+    const walk = (obj) => {
+      if (Array.isArray(obj)) return obj.map(walk);
+      if (obj && typeof obj === 'object') { const out = {}; for (const [k, v] of Object.entries(obj)) out[k] = walk(v); return out; }
+      if (typeof obj === 'string') {
+        if (obj === '{{width}}') return params.width;
+        if (obj === '{{height}}') return params.height;
+        if (obj === '{{steps}}') return params.steps;
+        if (obj === '{{cfg}}') return params.cfg;
+        if (obj === '{{seed}}') return params.seed;
+        return obj.replaceAll('{{positive}}', params.positive).replaceAll('{{negative}}', params.negative).replaceAll('{{loras}}', loraSyntax).replaceAll('{{checkpoint}}', params.baseModel || '').replaceAll('{{model}}', params.baseModel || '');
+      }
+      return obj;
+    };
+    workflow = walk(workflow);
   }
-
-  // 智能节点识别注入（无占位符时自动定位 KSampler / CLIPTextEncode / EmptyLatentImage）
-  const ksamplers = Object.values(workflow).filter(
-    (n) => n && typeof n === 'object' && /KSampler/i.test(n.class_type || '')
-  );
-
-  for (const ks of ksamplers) {
-    if (ks.inputs) {
+  const nodes = Object.values(workflow).filter((n) => n && typeof n === 'object');
+  if (params.baseModel) {
+    for (const node of nodes) {
+      const ct = String(node.class_type || '');
+      if (!node.inputs) continue;
+      if (/UNETLoader|DiffusionModelLoader|Anima.*Loader|LoadDiffusionModel/i.test(ct)) {
+        if (params.baseModelType !== 'checkpoint' || !nodes.some((x) => /CheckpointLoader/i.test(x.class_type || ''))) {
+          if ('unet_name' in node.inputs) node.inputs.unet_name = params.baseModel;
+          else if ('model_name' in node.inputs) node.inputs.model_name = params.baseModel;
+        }
+      } else if (/CheckpointLoader/i.test(ct)) {
+        if (params.baseModelType !== 'diffusion' || !nodes.some((x) => /UNETLoader|DiffusionModelLoader/i.test(x.class_type || ''))) {
+          if ('ckpt_name' in node.inputs) node.inputs.ckpt_name = params.baseModel;
+        }
+      }
+    }
+  }
+  const activeLoras = (params.selectedLoras || []).filter((l) => l && l.enabled !== false);
+  if (activeLoras.length > 0 || params.overrideWorkflowLoras) {
+    const lmNodes = nodes.filter((n) => /LoraManager/i.test(n.class_type || '') && /Lora/i.test(n.class_type || ''));
+    if (lmNodes.length > 0 && lmNodes[0].inputs) {
+      const target = lmNodes[0];
+      if ('text' in target.inputs) target.inputs.text = loraSyntax;
+      if ('loras' in target.inputs) {
+        const entries = activeLoras.map((l) => ({ name: stripExt(l.fileName || l.rawFileName || l.name), strength: Number(l.strength ?? 0.8), clipStrength: Number(l.clipStrength ?? l.strength ?? 0.8), active: true, expanded: false }));
+        if (target.inputs.loras && typeof target.inputs.loras === 'object' && '__value__' in target.inputs.loras) target.inputs.loras.__value__ = entries;
+        else target.inputs.loras = { __value__: entries };
+      }
+    }
+  }
+  if (!hasPlaceholder) {
+    for (const ks of nodes.filter((n) => /KSampler/i.test(n.class_type || ''))) {
+      if (!ks.inputs) continue;
       if ('seed' in ks.inputs) ks.inputs.seed = params.seed;
       if ('noise_seed' in ks.inputs) ks.inputs.noise_seed = params.seed;
       if ('steps' in ks.inputs) ks.inputs.steps = params.steps;
       if ('cfg' in ks.inputs) ks.inputs.cfg = params.cfg;
-
-      // Locate connected positive/negative CLIPTextEncode nodes
+      if (params.sampler && 'sampler_name' in ks.inputs) ks.inputs.sampler_name = params.sampler;
+      if (params.scheduler && 'scheduler' in ks.inputs) ks.inputs.scheduler = params.scheduler;
       const posRef = Array.isArray(ks.inputs.positive) ? String(ks.inputs.positive[0]) : null;
       const negRef = Array.isArray(ks.inputs.negative) ? String(ks.inputs.negative[0]) : null;
-      if (posRef && workflow[posRef]?.inputs && 'text' in workflow[posRef].inputs) {
-        workflow[posRef].inputs.text = params.positive;
-      }
-      if (negRef && workflow[negRef]?.inputs && 'text' in workflow[negRef].inputs) {
-        workflow[negRef].inputs.text = params.negative;
-      }
+      if (posRef && workflow[posRef]?.inputs && 'text' in workflow[posRef].inputs) workflow[posRef].inputs.text = params.positive;
+      if (negRef && workflow[negRef]?.inputs && 'text' in workflow[negRef].inputs) workflow[negRef].inputs.text = params.negative;
+    }
+    for (const node of nodes) {
+      const ct = String(node.class_type || '');
+      if (!node.inputs) continue;
+      if (/RandomNoise/i.test(ct) && 'noise_seed' in node.inputs) node.inputs.noise_seed = params.seed;
+      if (/BasicScheduler/i.test(ct)) { if ('steps' in node.inputs) node.inputs.steps = params.steps; if (params.scheduler && 'scheduler' in node.inputs) node.inputs.scheduler = params.scheduler; }
+      if (/KSamplerSelect/i.test(ct) && params.sampler && 'sampler_name' in node.inputs) node.inputs.sampler_name = params.sampler;
+      if (/Empty.*LatentImage/i.test(ct)) { if ('width' in node.inputs) node.inputs.width = params.width; if ('height' in node.inputs) node.inputs.height = params.height; }
     }
   }
-
-  for (const node of Object.values(workflow)) {
-    if (node && /Empty.*LatentImage/i.test(node.class_type || '') && node.inputs) {
-      if ('width' in node.inputs) node.inputs.width = params.width;
-      if ('height' in node.inputs) node.inputs.height = params.height;
-    }
-  }
-
   return workflow;
 }
 
-export async function generateWithComfyUI({
-  comfyConfig,
-  customWorkflowJson = '',
-  positivePrompt,
-  negativePrompt,
-  seed,
-  onProgress = () => {},
-}) {
+export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = '', positivePrompt, negativePrompt, seed, onProgress = () => {} }) {
   const host = normalizeHost(comfyConfig.serverUrl);
-  if (!host) {
-    throw new Error('请先在右上角「设置」中填写本地 ComfyUI 地址');
-  }
-
+  if (!host) throw new Error('请先在右上角「设置」中填写本地 ComfyUI 地址');
   const width = Number(comfyConfig.width) || 832;
   const height = Number(comfyConfig.height) || 1216;
   const steps = Math.min(80, Math.max(1, Number(comfyConfig.steps) || 26));
   const cfg = Number(comfyConfig.cfg) || 6.5;
   const finalSeed = seed && Number(seed) > 0 ? Number(seed) : Math.floor(Math.random() * 2147483647);
-
+  const selectedLoras = Array.isArray(comfyConfig.selectedLoras) ? comfyConfig.selectedLoras : [];
   let promptGraph;
   if (customWorkflowJson) {
     promptGraph = injectCustomWorkflow(customWorkflowJson, {
-      positive: positivePrompt.trim(),
-      negative: (negativePrompt || '').trim(),
-      width,
-      height,
-      steps,
-      cfg,
-      seed: finalSeed,
+      baseModel: (comfyConfig.checkpoint || '').trim(),
+      baseModelType: comfyConfig.baseModelType || 'diffusion',
+      selectedLoras, overrideWorkflowLoras: selectedLoras.length > 0,
+      positive: positivePrompt.trim(), negative: (negativePrompt || '').trim(),
+      width, height, steps, cfg, seed: finalSeed,
+      sampler: comfyConfig.sampler || '', scheduler: comfyConfig.scheduler || '',
     });
   } else {
     let ckpt = (comfyConfig.checkpoint || '').trim();
     if (!ckpt) {
       onProgress('正在读取本地 ComfyUI 可用底模...');
-      const test = await testComfyConnection(host);
-      if (!test.checkpoints.length) {
-        throw new Error('未检测到 ComfyUI 底模，请在设置中手动填写模型名称或导入自定义工作流');
-      }
-      ckpt = test.checkpoints[0];
+      const sync = await syncComfyEnvironment(host);
+      if (!sync.checkpoints.length) throw new Error('内置标准流仅支持传统底模；使用 Anima / Krea2 / Moss 请导入你的 API 工作流 JSON');
+      ckpt = sync.checkpoints[0];
     }
     promptGraph = buildDefaultComfyWorkflow({
-      checkpoint: ckpt,
+      checkpoint: ckpt, selectedLoras,
       positive: positivePrompt.trim(),
       negative: (negativePrompt || 'lowres, bad anatomy, bad hands, worst quality, low quality, blurry').trim(),
-      width,
-      height,
-      steps,
-      cfg,
-      seed: finalSeed,
-      sampler: comfyConfig.sampler || 'euler_ancestral',
-      scheduler: comfyConfig.scheduler || 'normal',
+      width, height, steps, cfg, seed: finalSeed,
+      sampler: comfyConfig.sampler || 'euler_ancestral', scheduler: comfyConfig.scheduler || 'normal',
     });
   }
-
   onProgress('已提交生图任务至本地 ComfyUI...');
-  const clientId = `huisheng_${Date.now()}`;
-  const queueRes = await smartHttpJson({
-    url: `${host}/prompt`,
-    method: 'POST',
-    body: { prompt: promptGraph, client_id: clientId },
-    timeoutMs: 30000,
-  });
-
+  const queueRes = await smartHttpJson({ url: `${host}/prompt`, method: 'POST', body: { prompt: promptGraph, client_id: `huisheng_${Date.now()}` }, timeoutMs: 30000 });
   const promptId = queueRes?.prompt_id;
-  if (!promptId) {
-    throw new Error('ComfyUI 未返回任务编号，请检查工作流或模型名称');
-  }
-
-  // Poll /history/{prompt_id}
+  if (!promptId) throw new Error('ComfyUI 未返回任务编号，请检查工作流或模型名称');
   let outputImageInfo = null;
   for (let attempt = 1; attempt <= 150; attempt++) {
     await new Promise((r) => setTimeout(r, 1500));
     onProgress(`本地 ComfyUI 渲染中（${Math.round(attempt * 1.5)}s）...`);
-
-    const hist = await smartHttpJson({
-      url: `${host}/history/${promptId}`,
-      method: 'GET',
-      timeoutMs: 15000,
-    });
+    const hist = await smartHttpJson({ url: `${host}/history/${promptId}`, method: 'GET', timeoutMs: 15000 });
     const record = hist?.[promptId];
-    if (record?.status?.status_str === 'error') {
-      throw new Error('ComfyUI 执行出错，请查看电脑端控制台日志');
-    }
+    if (record?.status?.status_str === 'error') throw new Error('ComfyUI 执行出错，请查看电脑端控制台日志');
     if (record?.outputs) {
       for (const nodeOut of Object.values(record.outputs)) {
-        if (Array.isArray(nodeOut.images) && nodeOut.images.length > 0) {
-          outputImageInfo = nodeOut.images[0];
-          break;
-        }
+        if (Array.isArray(nodeOut.images) && nodeOut.images.length > 0) { outputImageInfo = nodeOut.images[0]; break; }
       }
       if (outputImageInfo) break;
     }
   }
-
-  if (!outputImageInfo) {
-    throw new Error('等待 ComfyUI 出图超时，请确认电脑端是否正在排队');
-  }
-
+  if (!outputImageInfo) throw new Error('等待 ComfyUI 出图超时，请确认电脑端是否正在排队');
   onProgress('正在拉取成图...');
-  const query = new URLSearchParams({
-    filename: outputImageInfo.filename,
-    subfolder: outputImageInfo.subfolder || '',
-    type: outputImageInfo.type || 'output',
-  }).toString();
-
-  const imgBytes = await smartHttpBinary({
-    url: `${host}/view?${query}`,
-    method: 'GET',
-    timeoutMs: 60000,
-  });
-
+  const query = new URLSearchParams({ filename: outputImageInfo.filename, subfolder: outputImageInfo.subfolder || '', type: outputImageInfo.type || 'output' }).toString();
+  const imgBytes = await smartHttpBinary({ url: `${host}/view?${query}`, method: 'GET', timeoutMs: 60000 });
   return {
     imageDataUrl: bytesToDataUrl(imgBytes, 'image/png'),
     seed: finalSeed,
-    model: customWorkflowJson ? 'ComfyUI 自定义工作流' : (comfyConfig.checkpoint || 'ComfyUI 默认底模'),
-    width,
-    height,
-    steps,
-    cfg,
-    positivePrompt: positivePrompt.trim(),
-    negativePrompt: (negativePrompt || '').trim(),
+    model: comfyConfig.checkpoint || (customWorkflowJson ? 'ComfyUI 自定义工作流' : 'ComfyUI 默认底模'),
+    loraSummary: selectedLoras.filter((l) => l && l.enabled !== false).map((l) => `${l.name || l.fileName}:${l.strength}`).join(', '),
+    width, height, steps, cfg,
+    positivePrompt: positivePrompt.trim(), negativePrompt: (negativePrompt || '').trim(),
   };
 }
