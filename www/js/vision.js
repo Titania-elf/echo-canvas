@@ -1,25 +1,48 @@
 import { smartHttpJson } from './native-bridge.js';
 
+function normalizeApiBase(rawUrl) {
+  let base = (rawUrl || '').trim().replace(/\/+$/, '');
+  base = base.replace(/\/chat\/completions$/i, '').replace(/\/models$/i, '');
+  return base;
+}
+
+/**
+ * 自动从 OpenAI 兼容接口拉取可用模型列表（GET /models）
+ */
+export async function fetchVisionModels({ baseUrl, apiKey }) {
+  const base = normalizeApiBase(baseUrl);
+  const key = (apiKey || '').trim();
+  if (!base) throw new Error('请先填写 API 基础地址');
+  if (!key) throw new Error('请先填写 API Key');
+  const data = await smartHttpJson({
+    url: `${base}/models`,
+    method: 'GET',
+    headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+    timeoutMs: 20000,
+  });
+  const rawList = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : Array.isArray(data) ? data : [];
+  const ids = [...new Set(rawList.map((item) => (typeof item === 'string' ? item : item?.id || item?.name || '')).map((x) => String(x).trim()).filter(Boolean))];
+  if (!ids.length) throw new Error('接口未返回可用模型列表，请检查地址和 Key 是否正确');
+  const visionPriority = /(gemini|gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|qwen.*vl|vl|vision|pixtral|glm-4v|grok-2-vision)/i;
+  ids.sort((a, b) => {
+    const pa = visionPriority.test(a) ? 0 : 1;
+    const pb = visionPriority.test(b) ? 0 : 1;
+    return pa !== pb ? pa - pb : a.localeCompare(b);
+  });
+  return ids;
+}
+
 /**
  * 视觉反推引擎（OpenAI 兼容接口）
- * 采用正面强化引导提示词：专注提炼构图、镜头、动作、神态、光影、氛围与环境细节，
- * 自动剥离原图人物的发色、瞳色、脸部与体态特征，使反推结果可直接与任意 OC 档案无缝融合。
  */
 export async function reversePromptImage({ imageDataUrl, visionConfig, keepRefOutfit = false }) {
-  const baseUrl = (visionConfig.baseUrl || '').trim().replace(/\/+$/, '');
+  const base = normalizeApiBase(visionConfig.baseUrl);
   const apiKey = (visionConfig.apiKey || '').trim();
-  const model = (visionConfig.model || 'gpt-4o-mini').trim();
-
-  if (!baseUrl) {
-    throw new Error('请先在右上角「设置」中填写视觉反推 API 地址');
-  }
-  if (!apiKey) {
-    throw new Error('请先在右上角「设置」中填写视觉反推 API Key');
-  }
-
-  const endpoint = baseUrl.endsWith('/chat/completions')
-    ? baseUrl
-    : `${baseUrl}/chat/completions`;
+  const model = (visionConfig.model || '').trim();
+  if (!base) throw new Error('请先在右上角「设置」中填写视觉反推 API 地址');
+  if (!apiKey) throw new Error('请先在右上角「设置」中填写视觉反推 API Key');
+  if (!model) throw new Error('请先在右上角「设置 → 视觉反推」中点「获取模型」并选择一个视觉模型');
+  const endpoint = `${base}/chat/completions`;
 
   const outfitInstruction = keepRefOutfit
     ? '同时清晰提取画面中角色的服装款式、材质与配饰标签，便于让 OC 换上同款穿搭。'

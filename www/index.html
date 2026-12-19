@@ -330,9 +330,14 @@
             <input type="password" id="set-vision-key" class="input" placeholder="sk-..." />
           </div>
           <div class="field-group">
-            <label class="field-label">视觉模型名称</label>
-            <input type="text" id="set-vision-model" class="input" placeholder="例如：gpt-4o-mini / gemini-2.5-flash" />
-            <div class="hint-text">填写支持看图的模型名，保存后仅存在你的手机本地</div>
+            <label class="field-label">视觉模型（自动获取）</label>
+            <div class="input-action-row">
+              <select id="set-vision-model" class="input">
+                <option value="">请先填好地址和 Key 后点「获取模型」</option>
+              </select>
+              <button class="btn-soft sm" id="btn-fetch-vision-models">获取模型</button>
+            </div>
+            <div class="hint-text" id="vision-models-hint">填完 API 地址与 Key 后会自动拉取可用模型列表，也可随时点右侧刷新</div>
           </div>
         </div>
 

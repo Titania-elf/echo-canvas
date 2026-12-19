@@ -1,6 +1,6 @@
 import { db, DEFAULT_SETTINGS } from './db.js';
 import { compressImageFile, saveImageToSystemGallery, isNativeAndroid } from './native-bridge.js';
-import { reversePromptImage } from './vision.js';
+import { reversePromptImage, fetchVisionModels } from './vision.js';
 import { generateWithNAI } from './engine-nai.js';
 import { generateWithComfyUI, testComfyConnection } from './engine-comfy.js';
 import {
@@ -551,7 +551,7 @@ function openSettingsModal(defaultSubTab = 'vision') {
   const s = state.settings;
   $('set-vision-url').value = s.vision.baseUrl || '';
   $('set-vision-key').value = s.vision.apiKey || '';
-  $('set-vision-model').value = s.vision.model || '';
+  renderVisionModelSelect(s.vision.cachedModels || [], s.vision.model || '');
 
   $('set-nai-key').value = s.nai.apiKey || '';
   $('set-nai-model').value = s.nai.model || 'nai-diffusion-4-5-full';
@@ -580,6 +580,47 @@ function openSettingsModal(defaultSubTab = 'vision') {
 function switchSettingsTab(name) {
   document.querySelectorAll('.stab').forEach((b) => b.classList.toggle('active', b.dataset.stab === name));
   document.querySelectorAll('.stab-panel').forEach((p) => p.classList.toggle('active', p.id === `stab-${name}`));
+}
+
+function renderVisionModelSelect(models = [], selectedModel = '') {
+  const sel = $('set-vision-model');
+  const list = Array.isArray(models) ? [...models] : [];
+  if (selectedModel && !list.includes(selectedModel)) list.unshift(selectedModel);
+  if (!list.length) {
+    sel.innerHTML = '<option value="">请先填好地址和 Key 后点「获取模型」</option>';
+    sel.value = '';
+    return;
+  }
+  sel.innerHTML = list.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('');
+  sel.value = selectedModel && list.includes(selectedModel) ? selectedModel : list[0];
+}
+
+async function handleFetchVisionModels(silent = false) {
+  const baseUrl = $('set-vision-url').value.trim();
+  const apiKey = $('set-vision-key').value.trim();
+  if (!baseUrl || !apiKey) {
+    if (!silent) showToast('请先填写 API 基础地址和 API Key');
+    return;
+  }
+  const btn = $('btn-fetch-vision-models');
+  const hint = $('vision-models-hint');
+  btn.disabled = true;
+  btn.textContent = '获取中...';
+  hint.textContent = '正在从接口自动拉取可用模型列表...';
+  try {
+    const models = await fetchVisionModels({ baseUrl, apiKey });
+    const current = $('set-vision-model').value || state.settings.vision.model || '';
+    state.settings.vision.cachedModels = models;
+    renderVisionModelSelect(models, current);
+    hint.textContent = `已自动获取到 ${models.length} 个可用模型（支持看图的模型已优先靠前显示）`;
+    if (!silent) showToast(`已获取 ${models.length} 个模型`);
+  } catch (err) {
+    hint.textContent = `获取失败：${err.message}`;
+    if (!silent) showToast(err.message || '获取模型列表失败', 3600);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '获取模型';
+  }
 }
 
 function renderWorkflowSelect() {
@@ -940,6 +981,15 @@ function bindEvents() {
     showToast('已删除该 OC 档案');
   });
 
+  $('btn-fetch-vision-models').addEventListener('click', () => handleFetchVisionModels(false));
+  const maybeAutoFetchVisionModels = () => {
+    const url = $('set-vision-url').value.trim();
+    const key = $('set-vision-key').value.trim();
+    if (url && key && !(state.settings.vision.cachedModels || []).length) handleFetchVisionModels(true);
+  };
+  $('set-vision-key').addEventListener('blur', maybeAutoFetchVisionModels);
+  $('set-vision-url').addEventListener('blur', maybeAutoFetchVisionModels);
+
   $('btn-test-comfy').addEventListener('click', async () => {
     const url = $('set-comfy-url').value.trim();
     $('comfy-test-result').textContent = '正在测试连接...';
@@ -981,9 +1031,11 @@ function bindEvents() {
 
   $('btn-save-settings').addEventListener('click', async () => {
     state.settings.vision = {
+      ...state.settings.vision,
       baseUrl: $('set-vision-url').value.trim(),
       apiKey: $('set-vision-key').value.trim(),
-      model: $('set-vision-model').value.trim() || 'gpt-4o-mini',
+      model: $('set-vision-model').value.trim(),
+      cachedModels: state.settings.vision.cachedModels || [],
     };
     state.settings.nai = {
       ...state.settings.nai,
