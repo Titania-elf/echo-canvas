@@ -35,7 +35,7 @@ export async function fetchVisionModels({ baseUrl, apiKey }) {
 /**
  * 视觉反推引擎（OpenAI 兼容接口）
  */
-export async function reversePromptImage({ imageDataUrl, visionConfig, keepRefOutfit = false }) {
+export async function reversePromptImage({ imageDataUrl, visionConfig, keepRefOutfit = false, customSkillPrompt = '' }) {
   const base = normalizeApiBase(visionConfig.baseUrl);
   const apiKey = (visionConfig.apiKey || '').trim();
   const model = (visionConfig.model || '').trim();
@@ -62,18 +62,22 @@ export async function reversePromptImage({ imageDataUrl, visionConfig, keepRefOu
     '{"scene_tags":"英文逗号分隔的精选标签","summary_zh":"一句30字以内的中文画面概括","suggested_ratio":"portrait 或 landscape 或 square"}',
   ].join('\n');
 
+  const finalSystemPrompt = (customSkillPrompt || '').trim()
+    ? `${customSkillPrompt.trim()}\n\n${outfitInstruction}`
+    : systemPrompt;
+
   const payload = {
     model,
     temperature: 0.35,
     max_tokens: 900,
     messages: [
-      { role: 'system', content: systemPrompt },
+      { role: 'system', content: finalSystemPrompt },
       {
         role: 'user',
         content: [
           {
             type: 'text',
-            text: '请分析这张参考图，按要求输出 JSON 格式的反推结果。',
+            text: (customSkillPrompt || '').trim() ? '请按照系统规则分析这张参考图并输出提示词。' : '请分析这张参考图，按要求输出 JSON 格式的反推结果。',
           },
           {
             type: 'image_url',
@@ -133,4 +137,57 @@ function parseVisionResult(rawContent) {
     summaryZh: '已完成画面构图与氛围提取',
     suggestedRatio: 'portrait',
   };
+}
+
+
+/**
+ * 提示词工坊多轮对话（支持图文混排 + 自定义技能系统提示词）
+ */
+export async function chatWithAI({ visionConfig, messages = [], systemPrompt = '' }) {
+  const base = normalizeApiBase(visionConfig.baseUrl);
+  const apiKey = (visionConfig.apiKey || '').trim();
+  const model = (visionConfig.model || '').trim();
+  if (!base) throw new Error('请先在「接口配置 → AI 接口」中填写 API 基础地址');
+  if (!apiKey) throw new Error('请先在「接口配置 → AI 接口」中填写 API Key');
+  if (!model) throw new Error('请先在「接口配置 → AI 接口」中点「获取模型」并选择一个模型');
+
+  const apiMessages = [];
+  if (systemPrompt && systemPrompt.trim()) {
+    apiMessages.push({ role: 'system', content: systemPrompt.trim() });
+  }
+  for (const m of messages) {
+    if (m.role === 'user' && m.imageDataUrl) {
+      const parts = [];
+      if (m.text && m.text.trim()) parts.push({ type: 'text', text: m.text.trim() });
+      else parts.push({ type: 'text', text: '请结合这张参考图进行分析和回复。' });
+      parts.push({ type: 'image_url', image_url: { url: m.imageDataUrl } });
+      apiMessages.push({ role: 'user', content: parts });
+    } else {
+      apiMessages.push({ role: m.role, content: String(m.text || '') });
+    }
+  }
+
+  const data = await smartHttpJson({
+    url: `${base}/chat/completions`,
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: {
+      model,
+      temperature: 0.6,
+      max_tokens: 1800,
+      messages: apiMessages,
+    },
+    timeoutMs: 90000,
+  });
+
+  const rawContent = data?.choices?.[0]?.message?.content;
+  if (!rawContent) {
+    throw new Error('模型未返回有效内容，请稍后重试或检查模型配置');
+  }
+  return Array.isArray(rawContent)
+    ? rawContent.map((p) => p.text || '').join('\n').trim()
+    : String(rawContent).trim();
 }

@@ -26,6 +26,10 @@
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>
           <span class="sb-label">创作</span>
         </button>
+        <button class="nav-item" data-tab="workshop" title="提示词工坊">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8"/><path d="M8 13h5"/></svg>
+          <span class="sb-label">提示词工坊</span>
+        </button>
         <button class="nav-item" data-tab="ocs" title="OC 档案">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
           <span class="sb-label">OC 档案</span>
@@ -123,6 +127,18 @@
               <button class="icon-btn sm" id="btn-close-inspector">✕</button>
             </div>
 
+            <div class="ins-section" id="ins-nai-section">
+              <div class="ins-row-head">
+                <span class="ins-label">NovelAI 模型</span>
+              </div>
+              <select id="studio-nai-model" class="input sm-in">
+                <option value="nai-diffusion-4-5-full">NAI Diffusion V4.5 Full</option>
+                <option value="nai-diffusion-4-5-curated">NAI Diffusion V4.5 Curated</option>
+                <option value="nai-diffusion-4-full">NAI Diffusion V4 Full</option>
+                <option value="nai-diffusion-3">NAI Diffusion V3</option>
+              </select>
+            </div>
+
             <div class="ins-section" id="ins-comfy-section" style="display:none;">
               <div class="ins-row-head">
                 <span class="ins-label">工作流与底模</span>
@@ -132,8 +148,10 @@
                 <select id="studio-comfy-workflow" class="input sm-in">
                   <option value="builtin_sdxl">内置标准文生图工作流</option>
                 </select>
-                <button class="btn-soft sm" id="btn-studio-import-wf">+ 导入</button>
+                <button class="btn-soft sm" id="btn-studio-import-wf" type="button">+ 导入</button>
+                <button class="btn-danger-soft sm" id="btn-delete-comfy-wf" type="button" style="display:none;" title="删除当前自定义工作流">删除</button>
               </div>
+              <input type="file" id="input-comfy-wf-file" accept=".json,application/json" hidden />
               <select id="studio-comfy-model" class="input sm-in" style="margin-top:6px;">
                 <option value="">点「同步电脑」自动拉取底模</option>
               </select>
@@ -222,30 +240,67 @@
                 <label class="field-label">补充细节 / LoRA 触发词</label>
                 <input type="text" id="input-extra-tags" class="input sm-in" placeholder="选填，将自动拼在正向词末尾" />
               </div>
-              <div class="two-col">
-                <div class="field-group">
-                  <label class="field-label">随机种子</label>
-                  <input type="number" id="input-seed" class="input sm-in" placeholder="留空随机" />
-                </div>
-                <div class="field-group" id="ins-comfy-steps-wrap">
-                  <label class="field-label">步数</label>
-                  <input type="number" id="studio-comfy-steps" class="input sm-in" min="1" max="80" />
-                </div>
+              <div class="field-group">
+                <label class="field-label">随机种子</label>
+                <input type="number" id="input-seed" class="input sm-in" placeholder="留空随机" />
               </div>
-              <div id="ins-comfy-extra-wrap">
+
+              <div id="ins-nai-extra-wrap">
                 <div class="two-col">
+                  <div class="field-group">
+                    <label class="field-label">采样步数</label>
+                    <input type="number" id="studio-nai-steps" class="input sm-in" min="1" max="50" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label">CFG 引导</label>
+                    <input type="number" id="studio-nai-scale" class="input sm-in" step="0.5" min="1" max="15" />
+                  </div>
+                </div>
+                <div class="two-col">
+                  <div class="field-group">
+                    <label class="field-label">采样器</label>
+                    <select id="studio-nai-sampler" class="input sm-in">
+                      <option value="k_euler_ancestral">Euler Ancestral</option>
+                      <option value="k_euler">Euler</option>
+                      <option value="k_dpmpp_2s_ancestral">DPM++ 2S Ancestral</option>
+                      <option value="k_dpmpp_2m_sde">DPM++ 2M SDE</option>
+                    </select>
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label">反向词强度</label>
+                    <select id="studio-nai-uc" class="input sm-in">
+                      <option value="heavy">强力净化</option>
+                      <option value="light">轻度净化</option>
+                      <option value="none">关闭</option>
+                    </select>
+                  </div>
+                </div>
+                <label class="switch-label compact" style="margin-top:4px;">
+                  <input type="checkbox" id="studio-nai-quality" />
+                  <span>自动附加 NAI 官方画质增强词</span>
+                </label>
+              </div>
+
+              <div id="ins-comfy-extra-wrap" style="display:none;">
+                <div class="two-col">
+                  <div class="field-group">
+                    <label class="field-label">采样步数</label>
+                    <input type="number" id="studio-comfy-steps" class="input sm-in" min="1" max="80" />
+                  </div>
                   <div class="field-group">
                     <label class="field-label">CFG 引导</label>
                     <input type="number" id="studio-comfy-cfg" class="input sm-in" step="0.5" min="1" max="20" />
                   </div>
+                </div>
+                <div class="two-col">
                   <div class="field-group">
                     <label class="field-label">采样器</label>
                     <select id="studio-comfy-sampler" class="input sm-in"></select>
                   </div>
-                </div>
-                <div class="field-group">
-                  <label class="field-label">调度器</label>
-                  <select id="studio-comfy-scheduler" class="input sm-in"></select>
+                  <div class="field-group">
+                    <label class="field-label">调度器</label>
+                    <select id="studio-comfy-scheduler" class="input sm-in"></select>
+                  </div>
                 </div>
               </div>
             </details>
@@ -255,6 +310,42 @@
             </div>
           </aside>
         </section>
+
+      <!-- TAB: 提示词工坊（AI 对话 + 技能库 + 图文反推） -->
+      <section class="tab-panel workshop-panel" id="tab-workshop">
+        <div class="ws-topbar">
+          <div class="ws-selectors">
+            <select id="workshop-skill-select" class="ws-select" aria-label="选择技能">
+              <option value="">自由对话（未挂载技能）</option>
+            </select>
+            <select id="workshop-oc-select" class="ws-select ws-select-oc" aria-label="挂载 OC">
+              <option value="">不挂载 OC</option>
+            </select>
+          </div>
+          <div class="ws-top-actions">
+            <button type="button" class="ws-text-btn accent" id="btn-open-skill-manager">技能库</button>
+            <button type="button" class="ws-text-btn" id="btn-workshop-clear">新对话</button>
+          </div>
+        </div>
+
+        <div class="ws-messages no-bar" id="workshop-messages"></div>
+
+        <div class="ws-composer-wrap">
+          <div class="ws-attach-bar" id="ws-attach-preview" style="display:none;">
+            <img id="ws-attach-img" alt="已附参考图" />
+            <span class="ws-attach-name">已附带参考图</span>
+            <button type="button" class="ws-attach-clear" id="btn-ws-clear-img" title="移除图片">✕</button>
+          </div>
+          <div class="ws-composer">
+            <input type="file" id="input-ws-image" accept="image/*" hidden />
+            <button type="button" class="ws-img-btn" id="btn-ws-attach-img" title="附带参考图" aria-label="附带参考图">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+            </button>
+            <textarea id="input-ws-message" class="ws-input" rows="1" placeholder="描述你想画的画面，或发一张参考图让 AI 反推与改写…"></textarea>
+            <button type="button" class="btn-primary ws-send-btn" id="btn-ws-send">发送</button>
+          </div>
+        </div>
+      </section>
 
       <!-- TAB 2: OC 档案库 -->
       <section class="tab-panel" id="tab-ocs">
@@ -385,11 +476,11 @@
   <div class="modal-backdrop" id="modal-settings" style="display:none;">
     <div class="modal-sheet no-bar">
       <div class="modal-head">
-        <h3>接口与引擎设置</h3>
+        <h3>接口配置</h3>
         <button class="icon-btn sm" data-close="modal-settings">✕</button>
       </div>
       <div class="settings-tabs four-tabs">
-        <button class="stab active" data-stab="vision">视觉反推</button>
+        <button class="stab active" data-stab="vision">AI 接口</button>
         <button class="stab" data-stab="nai">NovelAI</button>
         <button class="stab" data-stab="comfy">ComfyUI</button>
         <button class="stab" data-stab="sites">图站</button>
@@ -418,106 +509,24 @@
           </div>
         </div>
 
-        <!-- NovelAI 设置 -->
+        <!-- NovelAI 接口配置 -->
         <div class="stab-panel" id="stab-nai">
           <div class="field-group">
             <label class="field-label">NovelAI Persistent API Token</label>
             <input type="password" id="set-nai-key" class="input" placeholder="pst-..." />
-            <div class="hint-text">在 NovelAI 官网 Account → Get Persistent API Token 获取</div>
+            <div class="hint-text">在 NovelAI 官网 Account → Get Persistent API Token 获取。模型、步数与采样器已移至生图右侧参数栏随时调节。</div>
           </div>
-          <div class="field-group">
-            <label class="field-label">默认生图模型</label>
-            <select id="set-nai-model" class="input">
-              <option value="nai-diffusion-4-5-full">NAI Diffusion V4.5 Full</option>
-              <option value="nai-diffusion-4-5-curated">NAI Diffusion V4.5 Curated</option>
-              <option value="nai-diffusion-4-full">NAI Diffusion V4 Full</option>
-              <option value="nai-diffusion-3">NAI Diffusion V3</option>
-            </select>
-          </div>
-          <div class="two-col">
-            <div class="field-group">
-              <label class="field-label">采样步数 (Steps)</label>
-              <input type="number" id="set-nai-steps" class="input" min="1" max="50" />
-            </div>
-            <div class="field-group">
-              <label class="field-label">提示词引导 (CFG)</label>
-              <input type="number" id="set-nai-scale" class="input" step="0.5" min="1" max="15" />
-            </div>
-          </div>
-          <div class="two-col">
-            <div class="field-group">
-              <label class="field-label">采样器</label>
-              <select id="set-nai-sampler" class="input">
-                <option value="k_euler_ancestral">Euler Ancestral</option>
-                <option value="k_euler">Euler</option>
-                <option value="k_dpmpp_2s_ancestral">DPM++ 2S Ancestral</option>
-                <option value="k_dpmpp_2m_sde">DPM++ 2M SDE</option>
-              </select>
-            </div>
-            <div class="field-group">
-              <label class="field-label">内置反向词强度</label>
-              <select id="set-nai-uc" class="input">
-                <option value="heavy">强力净化 (Heavy)</option>
-                <option value="light">轻度净化 (Light)</option>
-                <option value="none">关闭 (None)</option>
-              </select>
-            </div>
-          </div>
-          <label class="switch-label" style="margin-top:8px;">
-            <input type="checkbox" id="set-nai-quality" />
-            <span>自动附加 NAI 官方画质增强词</span>
-          </label>
         </div>
 
-        <!-- 本地 ComfyUI 设置 -->
+        <!-- 本地 ComfyUI 接口配置 -->
         <div class="stab-panel" id="stab-comfy">
           <div class="field-group">
             <label class="field-label">ComfyUI 服务地址（局域网或内网穿透）</label>
             <div class="input-action-row">
               <input type="url" id="set-comfy-url" class="input" placeholder="http://192.168.1.100:8188" />
-              <button class="btn-soft sm" id="btn-test-comfy">连接并同步</button>
+              <button class="btn-soft sm" id="btn-test-comfy" type="button">连接并同步</button>
             </div>
-            <div class="hint-text" id="comfy-test-result">电脑端启动 ComfyUI 时加上 --listen 即可同 Wi-Fi 自动拉取底模、LoRA 与配方</div>
-          </div>
-          <div class="field-group">
-            <label class="field-label">使用的工作流</label>
-            <div class="input-action-row">
-              <select id="set-comfy-workflow" class="input">
-                <option value="builtin_sdxl">内置标准文生图工作流</option>
-              </select>
-              <button class="btn-danger-soft sm" id="btn-delete-comfy-wf" style="display:none;">删除</button>
-            </div>
-          </div>
-          <div class="field-group">
-            <label class="field-label">底模选择（自动兼容扩散模型与传统底模）</label>
-            <select id="set-comfy-ckpt" class="input">
-              <option value="">点上方「连接并同步」自动拉取底模列表</option>
-            </select>
-          </div>
-          <div class="two-col">
-            <div class="field-group">
-              <label class="field-label">采样器</label>
-              <select id="set-comfy-sampler" class="input"></select>
-            </div>
-            <div class="field-group">
-              <label class="field-label">调度器</label>
-              <select id="set-comfy-scheduler" class="input"></select>
-            </div>
-          </div>
-          <div class="two-col">
-            <div class="field-group">
-              <label class="field-label">采样步数</label>
-              <input type="number" id="set-comfy-steps" class="input" min="1" max="80" />
-            </div>
-            <div class="field-group">
-              <label class="field-label">CFG 引导</label>
-              <input type="number" id="set-comfy-cfg" class="input" step="0.5" min="1" max="20" />
-            </div>
-          </div>
-          <div class="field-group" style="margin-top:8px;">
-            <input type="file" id="input-comfy-wf-file" accept=".json,application/json" hidden />
-            <button class="btn-soft full" id="btn-import-comfy-wf">+ 导入自定义 ComfyUI 工作流 (API JSON)</button>
-            <div class="hint-text">支持 Anima / Krea2 / Moss 与 LoRA Manager 加载节点，导入后自动接管底模与 LoRA</div>
+            <div class="hint-text" id="comfy-test-result">电脑端启动 ComfyUI 时加上 --listen 即可同 Wi-Fi 自动拉取底模、LoRA 与配方。工作流、底模与采样参数均在生图参数栏调节。</div>
           </div>
         </div>
 
@@ -713,6 +722,49 @@
       <div class="modal-foot dc-share-foot" id="dc-share-foot">
         <button class="btn-soft" id="btn-dc-system-share" type="button">系统分享</button>
         <button class="btn-primary" id="btn-dc-webhook-send" type="button">一键发送到 DC</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：技能库管理（新建 / 编辑 / 导入 .md 或 .txt 技能模板） -->
+  <div class="modal-backdrop" id="modal-skills" style="display:none;">
+    <div class="modal-sheet skill-sheet no-bar">
+      <div class="modal-head">
+        <h3 id="skill-modal-title">技能库</h3>
+        <button class="icon-btn sm" data-close="modal-skills">✕</button>
+      </div>
+      <div class="modal-body" id="skill-list-view">
+        <div class="skill-top-bar">
+          <input type="file" id="input-skill-file" accept=".md,.txt,text/markdown,text/plain" hidden />
+          <button type="button" class="btn-soft sm" id="btn-import-skill-file">+ 导入 .md / .txt</button>
+          <button type="button" class="btn-primary sm" id="btn-new-skill">+ 新建技能</button>
+        </div>
+        <div class="skill-list" id="skill-list-container"></div>
+      </div>
+
+      <div class="modal-body skill-editor-body" id="skill-editor-view" style="display:none;">
+        <div class="field-group">
+          <label class="field-label">技能名称</label>
+          <input type="text" id="input-skill-name" class="input" placeholder="如：NAI 4.5 写词、厚涂光影反推" />
+        </div>
+        <div class="field-group">
+          <label class="field-label">技能提示词内容（发给 AI 的系统规则）</label>
+          <textarea id="input-skill-content" class="input skill-textarea" rows="9" placeholder="写下你希望 AI 遵守的反推规则、标签格式或输出要求…"></textarea>
+        </div>
+        <div class="sf-toggle-row">
+          <div>
+            <div class="sf-toggle-title">设为「创作」页参考图反推默认技能</div>
+            <div class="sf-toggle-sub">开启后，在创作页点「反推」将自动按这套规则执行</div>
+          </div>
+          <label class="sf-switch">
+            <input type="checkbox" id="chk-skill-default-vision" />
+            <span class="sf-switch-track"></span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-foot site-detail-foot" id="skill-editor-foot" style="display:none;">
+        <button type="button" class="btn-soft" id="btn-skill-cancel-edit">返回列表</button>
+        <button type="button" class="btn-primary" id="btn-skill-save">保存技能</button>
       </div>
     </div>
   </div>
