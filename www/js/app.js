@@ -39,7 +39,6 @@ const state = {
   viewingSiteItem: null,
   pixivThumbCache: new Map(),
   loraCatalog: [],
-  loraFilter: 'all',
   loraFolders: [],
   loraFolderCounts: null,
   loraFolder: '',
@@ -1101,15 +1100,11 @@ async function loadLoraPickerList({ resetPage = true, refreshFolders = false } =
 
   try {
     const search = $('lora-search-input').value.trim();
-    const favoritesOnly = state.loraFilter === 'fav';
-    const baseModel = !favoritesOnly && state.loraFilter !== 'all' ? state.loraFilter : '';
 
     const [folderRes, res] = await Promise.all([
       refreshFolders ? fetchComfyLoraFolders(host).catch(() => ({ source: 'none', folders: [] })) : Promise.resolve(null),
       fetchComfyLoras(host, {
         search,
-        baseModel,
-        favoritesOnly,
         folder: state.loraFolder,
         recursive: state.loraRecursive,
         page: targetPage,
@@ -1790,12 +1785,6 @@ function bindEvents() {
   $('btn-refresh-loras').addEventListener('click', () => loadLoraPickerList({ resetPage: true, refreshFolders: true }));
   $('lora-search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadLoraPickerList({ resetPage: true }); });
   $('lora-search-input').addEventListener('search', () => loadLoraPickerList({ resetPage: true }));
-  $('lora-filter-row').querySelectorAll('.filter-chip').forEach((chip) => chip.addEventListener('click', () => {
-    $('lora-filter-row').querySelectorAll('.filter-chip').forEach((c) => c.classList.remove('active'));
-    chip.classList.add('active');
-    state.loraFilter = chip.dataset.bm || 'all';
-    loadLoraPickerList({ resetPage: true });
-  }));
   $('btn-lora-recursive')?.addEventListener('click', () => {
     state.loraRecursive = !state.loraRecursive;
     renderLoraFolderNavigation();
