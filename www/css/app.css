@@ -1090,3 +1090,43 @@ button {
 .recipe-lora-pill { font-size: 10.5px; padding: 2px 6px; border-radius: 6px; background: var(--surface-soft); color: var(--text); }
 .recipe-lora-pill.missing { background: rgba(224, 93, 132, 0.14); color: var(--oc-accent); }
 .recipe-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: auto; padding-top: 4px; }
+
+/* ==================== 画布优先创作台 + 轻胶囊抽屉 + 宽屏双栏 ==================== */
+.studio-workspace { display: flex; flex-direction: column; gap: 10px; }
+.studio-stage-col, .studio-control-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.stage-card { padding: 10px; overflow: hidden; }
+.stage-viewport { position: relative; width: 100%; min-height: 210px; max-height: 48dvh; border-radius: 14px; background: var(--bg); border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.stage-viewport img { width: 100%; max-height: 48dvh; object-fit: contain; display: block; }
+.stage-empty { padding: 26px 18px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.stage-empty-mark { width: 40px; height: 40px; border-radius: 14px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); font-size: 18px; display: flex; align-items: center; justify-content: center; margin-bottom: 2px; }
+.stage-empty-title { font-size: 13.5px; font-weight: 700; color: var(--text); }
+.stage-empty-sub { font-size: 11.5px; color: var(--muted); }
+.stage-loading-overlay { position: absolute; inset: 0; background: color-mix(in srgb, var(--surface) 82%, transparent); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; text-align: center; padding: 16px; font-size: 13px; font-weight: 600; color: var(--accent); z-index: 3; }
+.stage-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.stage-footer-btns { display: flex; gap: 6px; margin-left: auto; }
+.head-inline-actions { display: flex; align-items: center; gap: 8px; }
+.muted-btn { color: var(--muted) !important; }
+.prompt-hero-card { padding: 12px; }
+.hero-textarea { min-height: 74px; font-size: 13.5px; line-height: 1.5; }
+.compact-extra-input { margin-top: 8px; font-size: 12.5px; padding: 8px 11px; }
+.studio-capsule-bar { display: flex; gap: 7px; overflow-x: auto; margin-top: 10px; padding-bottom: 2px; }
+.capsule-chip { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 12px; font-weight: 600; padding: 7px 11px; border-radius: 999px; cursor: pointer; transition: all 0.16s ease; max-width: 170px; }
+.capsule-chip span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.capsule-chip .cap-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex: 0 0 6px; }
+.capsule-chip.has-value { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); color: var(--accent); }
+.capsule-chip.has-value .cap-dot { background: #159970; }
+.capsule-chip.oc-cap.has-value { border-color: color-mix(in srgb, var(--oc-accent) 48%, var(--line)); background: color-mix(in srgb, var(--oc-accent) 11%, var(--surface)); color: var(--oc-accent); }
+.capsule-chip.open { background: var(--accent); border-color: var(--accent); color: #fff; }
+.capsule-chip.open .cap-dot { background: #fff; }
+.capsule-chip.oc-cap.open { background: var(--oc-accent); border-color: var(--oc-accent); color: #fff; }
+.studio-drawer { padding: 12px; border-color: color-mix(in srgb, var(--accent) 26%, var(--line)); animation: drawerFadeIn 0.16s ease; }
+@keyframes drawerFadeIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
+.studio-dock-bar { position: sticky; bottom: 4px; z-index: 12; padding-top: 2px; }
+.studio-dock-bar .btn-generate { margin-top: 0; box-shadow: 0 8px 22px color-mix(in srgb, var(--accent) 32%, transparent); }
+@media (min-width: 860px) {
+  .app-shell { max-width: 1120px; }
+  .studio-workspace { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(350px, 0.95fr); gap: 16px; align-items: start; }
+  .studio-stage-col { position: sticky; top: 10px; }
+  .stage-viewport { min-height: 460px; max-height: 70dvh; }
+  .stage-viewport img { max-height: 70dvh; }
+}

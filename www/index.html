@@ -35,7 +35,7 @@
 
     <!-- 主内容滚动区 -->
     <main class="app-main no-bar">
-      <!-- TAB 1: 创作工作台 -->
+      <!-- TAB 1: 创作工作台（画布优先 + 胶囊挂载 + 宽屏双栏） -->
       <section class="tab-panel active" id="tab-studio">
         <div class="engine-bar">
           <div class="segmented" role="tablist">
@@ -44,152 +44,132 @@
           </div>
           <button class="status-pill" id="btn-engine-pill">未配置</button>
         </div>
-
-        <!-- ComfyUI 专属快捷控制台 -->
-        <div class="card comfy-studio-card" id="comfy-studio-card" style="display:none;">
-          <div class="card-head">
-            <div class="card-title"><span class="step-dot comfy">C</span>ComfyUI 模型 · LoRA · 配方</div>
-            <button class="text-btn" id="btn-comfy-quick-sync">同步电脑</button>
-          </div>
-          <div class="field-group">
-            <label class="field-label">当前工作流</label>
-            <div class="input-action-row">
-              <select id="studio-comfy-workflow" class="input"><option value="builtin_sdxl">内置标准文生图工作流</option></select>
-              <button class="btn-soft sm" id="btn-studio-import-wf">+ 导入</button>
-            </div>
-          </div>
-          <div class="field-group">
-            <label class="field-label">底模（自动区分扩散模型 / 传统底模）</label>
-            <select id="studio-comfy-model" class="input"><option value="">点右上角「同步电脑」自动拉取 Anima / Krea2 / Moss 等底模</option></select>
-          </div>
-          <div class="comfy-lora-section">
-            <div class="comfy-lora-head">
-              <span class="field-label" style="margin:0;">LoRA 叠戴（自动写入 LoRA Manager 节点）</span>
-              <span class="comfy-lora-count" id="studio-lora-count">0 个已启用</span>
-            </div>
-            <div class="comfy-action-pair">
-              <button class="btn-soft sm full" id="btn-open-lora-picker">+ 挑 LoRA</button>
-              <button class="btn-primary sm full" id="btn-open-recipe-picker">拉取配方</button>
-            </div>
-            <div class="studio-lora-list" id="studio-lora-list">
-              <div class="hint-text">尚未添加 LoRA，可点上方挑选或直接从 LoRA Manager 导入整套配方</div>
-            </div>
-          </div>
-          <details class="comfy-params-fold">
-            <summary>采样器 · 调度器 · 步数与 CFG 微调</summary>
-            <div class="two-col" style="margin-top:8px;">
-              <div class="field-group"><label class="field-label">采样器</label><select id="studio-comfy-sampler" class="input"></select></div>
-              <div class="field-group"><label class="field-label">调度器</label><select id="studio-comfy-scheduler" class="input"></select></div>
-            </div>
-            <div class="two-col">
-              <div class="field-group"><label class="field-label">采样步数</label><input type="number" id="studio-comfy-steps" class="input" min="1" max="80" /></div>
-              <div class="field-group"><label class="field-label">CFG 引导</label><input type="number" id="studio-comfy-cfg" class="input" step="0.5" min="1" max="20" /></div>
-            </div>
-          </details>
-        </div>
-
-        <!-- 卡片 1：选择 OC 形象 -->
-        <div class="card">
-          <div class="card-head">
-            <div class="card-title"><span class="step-dot oc">1</span>选择 OC 与穿搭</div>
-            <button class="text-btn" id="btn-quick-new-oc">+ 新建 OC</button>
-          </div>
-          <div class="oc-strip no-bar" id="studio-oc-strip"></div>
-          <div class="outfit-strip no-bar" id="studio-outfit-strip" style="display:none;"></div>
-          <div class="inline-toggle-row" id="nai-charref-row" style="display:none;">
-            <label class="switch-label">
-              <input type="checkbox" id="chk-nai-charref" />
-              <span>启用该 OC 立绘作为 NAI 角色参考图</span>
-            </label>
-          </div>
-        </div>
-
-        <!-- 卡片 2：参考图视觉反推 -->
-        <div class="card">
-          <div class="card-head">
-            <div class="card-title"><span class="step-dot">2</span>参考图视觉反推（可选）</div>
-            <button class="text-btn" id="btn-clear-ref" style="display:none;">清空</button>
-          </div>
-
-          <input type="file" id="input-ref-file" accept="image/*" hidden />
-          <div class="ref-picker" id="ref-picker-box">
-            <div class="ref-empty" id="ref-empty-view">
-              <div class="ref-empty-icon">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+        <div class="studio-workspace">
+          <div class="studio-stage-col">
+            <div class="card stage-card" id="studio-result-card">
+              <div class="stage-viewport" id="stage-viewport">
+                <div class="stage-empty" id="stage-empty">
+                  <div class="stage-empty-mark">✦</div>
+                  <div class="stage-empty-title">准备就绪，写下画面即可开始绘制</div>
+                  <div class="stage-empty-sub" id="stage-empty-sub">生图完成后会直接在这里展示，无需向下翻找</div>
+                </div>
+                <img id="result-img" alt="生成结果" style="display:none;" />
+                <div class="stage-loading-overlay" id="gen-progress" style="display:none;"></div>
               </div>
-              <div class="ref-empty-title">从手机相册选择参考图，或去「图站」挑图</div>
-              <div class="ref-empty-sub">自动提取构图、光影与氛围，并剥离原图角色外貌</div>
-            </div>
-            <div class="ref-preview" id="ref-preview-view" style="display:none;">
-              <img id="ref-preview-img" alt="参考图预览" />
-              <div class="ref-preview-side">
-                <div class="ref-summary" id="ref-summary-text">已载入参考图，点击下方按钮即可提取画面标签</div>
-                <label class="switch-label compact">
-                  <input type="checkbox" id="chk-keep-ref-outfit" />
-                  <span>连同参考图服装一起提取</span>
-                </label>
-                <div class="ref-btn-row">
-                  <button class="btn-soft sm" id="btn-rechoose-ref">换一张</button>
-                  <button class="btn-primary sm" id="btn-run-vision">开始反推</button>
+              <div class="stage-footer" id="stage-footer" style="display:none;">
+                <span class="badge-ok" id="result-meta-badge"></span>
+                <div class="stage-footer-btns">
+                  <button class="btn-soft sm" id="btn-result-view">放大</button>
+                  <button class="btn-soft sm" id="btn-result-save">存相册</button>
+                  <button class="btn-primary sm" id="btn-result-again">再来一张</button>
                 </div>
               </div>
             </div>
           </div>
-
-          <div class="field-group" style="margin-top:10px;">
-            <label class="field-label">场景与构图标签（反推或图站提取后可自由微调）</label>
-            <textarea id="input-scene-tags" class="textarea" rows="3" placeholder="可直接手动输入画面描述，或上传参考图 / 从图站一键提取…"></textarea>
-          </div>
-        </div>
-
-        <!-- 卡片 3：融合生图与参数 -->
-        <div class="card">
-          <div class="card-head">
-            <div class="card-title"><span class="step-dot">3</span>画幅与生成</div>
-            <button class="text-btn" id="btn-toggle-prompt-preview">查看融合词</button>
-          </div>
-
-          <div class="ratio-row" id="studio-ratio-row">
-            <button class="ratio-chip active" data-w="832" data-h="1216">竖图 2:3</button>
-            <button class="ratio-chip" data-w="1216" data-h="832">横图 3:2</button>
-            <button class="ratio-chip" data-w="1024" data-h="1024">方图 1:1</button>
-            <button class="ratio-chip" data-w="768" data-h="1344">壁纸 9:16</button>
-          </div>
-
-          <div class="two-col" style="margin-top:10px;">
-            <div class="field-group">
-              <label class="field-label">补充描述（选填）</label>
-              <input type="text" id="input-extra-tags" class="input" placeholder="如：樱花飘落、微风、电影感" />
+          <div class="studio-control-col">
+            <div class="card prompt-hero-card">
+              <div class="card-head" style="margin-bottom:8px;">
+                <div class="card-title">画面提示词</div>
+                <div class="head-inline-actions">
+                  <button class="text-btn" id="btn-toggle-prompt-preview">融合词</button>
+                  <button class="text-btn muted-btn" id="btn-clear-prompt">清空</button>
+                </div>
+              </div>
+              <textarea id="input-scene-tags" class="textarea hero-textarea" rows="3" placeholder="输入想画的画面、光影、氛围或标签…"></textarea>
+              <input type="text" id="input-extra-tags" class="input compact-extra-input" placeholder="补充细节 / LoRA 触发词（选填）" />
+              <div class="prompt-preview-box" id="prompt-preview-box" style="display:none;">
+                <div class="prompt-preview-label">即将发送给生图引擎的最终融合提示词：</div>
+                <div class="prompt-preview-text" id="prompt-preview-text"></div>
+              </div>
+              <div class="studio-capsule-bar no-bar" id="studio-capsule-bar">
+                <button class="capsule-chip" data-drawer="comfy-model" id="cap-comfy-model" style="display:none;"><span class="cap-dot"></span><span id="cap-comfy-model-text">模型 · 工作流</span></button>
+                <button class="capsule-chip" data-drawer="comfy-lora" id="cap-comfy-lora" style="display:none;"><span class="cap-dot"></span><span id="cap-comfy-lora-text">LoRA · 配方</span></button>
+                <button class="capsule-chip" data-drawer="ratio" id="cap-ratio"><span id="cap-ratio-text">2:3 竖图</span></button>
+                <button class="capsule-chip oc-cap" data-drawer="oc" id="cap-oc"><span id="cap-oc-text">OC（可选）</span></button>
+                <button class="capsule-chip" data-drawer="ref" id="cap-ref"><span id="cap-ref-text">参考图反推</span></button>
+              </div>
             </div>
-            <div class="field-group">
-              <label class="field-label">随机种子（留空随机）</label>
-              <input type="number" id="input-seed" class="input" placeholder="随机" />
+            <div class="card studio-drawer" id="drawer-comfy-model" style="display:none;">
+              <div class="card-head">
+                <div class="card-title"><span class="step-dot comfy">C</span>模型与工作流</div>
+                <div class="head-inline-actions"><button class="text-btn" id="btn-comfy-quick-sync">同步电脑</button><button class="icon-btn sm" data-close-drawer="true">✕</button></div>
+              </div>
+              <div class="field-group">
+                <label class="field-label">当前工作流</label>
+                <div class="input-action-row"><select id="studio-comfy-workflow" class="input"><option value="builtin_sdxl">内置标准文生图工作流</option></select><button class="btn-soft sm" id="btn-studio-import-wf">+ 导入</button></div>
+              </div>
+              <div class="field-group">
+                <label class="field-label">底模（自动区分扩散模型 / 传统底模）</label>
+                <select id="studio-comfy-model" class="input"><option value="">点「同步电脑」自动拉取 Anima / Krea2 / Moss 等底模</option></select>
+              </div>
+              <div class="two-col">
+                <div class="field-group"><label class="field-label">采样器</label><select id="studio-comfy-sampler" class="input"></select></div>
+                <div class="field-group"><label class="field-label">调度器</label><select id="studio-comfy-scheduler" class="input"></select></div>
+              </div>
+              <div class="two-col">
+                <div class="field-group"><label class="field-label">采样步数</label><input type="number" id="studio-comfy-steps" class="input" min="1" max="80" /></div>
+                <div class="field-group"><label class="field-label">CFG 引导</label><input type="number" id="studio-comfy-cfg" class="input" step="0.5" min="1" max="20" /></div>
+              </div>
             </div>
-          </div>
 
-          <div class="prompt-preview-box" id="prompt-preview-box" style="display:none;">
-            <div class="prompt-preview-label">即将发送给生图引擎的最终融合提示词：</div>
-            <div class="prompt-preview-text" id="prompt-preview-text"></div>
-          </div>
+            <div class="card studio-drawer" id="drawer-comfy-lora" style="display:none;">
+              <div class="card-head">
+                <div class="card-title"><span class="step-dot comfy">L</span>LoRA 与配方 <span class="comfy-lora-count" id="studio-lora-count" style="margin-left:4px;">0 个已启用</span></div>
+                <button class="icon-btn sm" data-close-drawer="true">✕</button>
+              </div>
+              <div class="comfy-action-pair">
+                <button class="btn-soft sm full" id="btn-open-lora-picker">+ 挑 LoRA</button>
+                <button class="btn-primary sm full" id="btn-open-recipe-picker">拉取配方</button>
+              </div>
+              <div class="studio-lora-list" id="studio-lora-list"><div class="hint-text">尚未添加 LoRA，可点上方挑选或直接从 LoRA Manager 导入整套配方</div></div>
+            </div>
 
-          <button class="btn-generate" id="btn-generate">
-            <span id="btn-generate-text">开始绘制</span>
-          </button>
-          <div class="gen-progress" id="gen-progress" style="display:none;"></div>
-        </div>
+            <div class="card studio-drawer" id="drawer-ratio" style="display:none;">
+              <div class="card-head"><div class="card-title">画幅与随机种子</div><button class="icon-btn sm" data-close-drawer="true">✕</button></div>
+              <div class="ratio-row" id="studio-ratio-row">
+                <button class="ratio-chip active" data-w="832" data-h="1216">竖图 2:3</button>
+                <button class="ratio-chip" data-w="1216" data-h="832">横图 3:2</button>
+                <button class="ratio-chip" data-w="1024" data-h="1024">方图 1:1</button>
+                <button class="ratio-chip" data-w="768" data-h="1344">壁纸 9:16</button>
+              </div>
+              <div class="field-group" style="margin-top:10px;"><label class="field-label">随机种子（留空每次随机）</label><input type="number" id="input-seed" class="input" placeholder="随机" /></div>
+            </div>
 
-        <!-- 最新出图预览卡 -->
-        <div class="card result-card" id="studio-result-card" style="display:none;">
-          <div class="card-head">
-            <div class="card-title">本次绘制成果</div>
-            <span class="badge-ok" id="result-meta-badge"></span>
-          </div>
-          <div class="result-img-wrap">
-            <img id="result-img" alt="生成结果" />
-          </div>
-          <div class="result-actions">
-            <button class="btn-soft" id="btn-result-save">保存到手机相册</button>
-            <button class="btn-primary" id="btn-result-again">同参数再来一张</button>
+            <div class="card studio-drawer" id="drawer-oc" style="display:none;">
+              <div class="card-head">
+                <div class="card-title"><span class="step-dot oc">OC</span>挂载 OC 与穿搭（可选）</div>
+                <div class="head-inline-actions"><button class="text-btn" id="btn-quick-new-oc">+ 新建</button><button class="icon-btn sm" data-close-drawer="true">✕</button></div>
+              </div>
+              <div class="oc-strip no-bar" id="studio-oc-strip"></div>
+              <div class="outfit-strip no-bar" id="studio-outfit-strip" style="display:none;"></div>
+              <div class="inline-toggle-row" id="nai-charref-row" style="display:none;"><label class="switch-label"><input type="checkbox" id="chk-nai-charref" /><span>启用该 OC 立绘作为 NAI 角色参考图</span></label></div>
+            </div>
+
+            <div class="card studio-drawer" id="drawer-ref" style="display:none;">
+              <div class="card-head">
+                <div class="card-title">参考图视觉反推（可选）</div>
+                <div class="head-inline-actions"><button class="text-btn" id="btn-clear-ref" style="display:none;">清空</button><button class="icon-btn sm" data-close-drawer="true">✕</button></div>
+              </div>
+              <input type="file" id="input-ref-file" accept="image/*" hidden />
+              <div class="ref-picker" id="ref-picker-box">
+                <div class="ref-empty" id="ref-empty-view">
+                  <div class="ref-empty-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg></div>
+                  <div class="ref-empty-title">从相册选参考图，或去「图站」挑图</div>
+                  <div class="ref-empty-sub">提取构图与光影氛围，自动填入上方提示词</div>
+                </div>
+                <div class="ref-preview" id="ref-preview-view" style="display:none;">
+                  <img id="ref-preview-img" alt="参考图预览" />
+                  <div class="ref-preview-side">
+                    <div class="ref-summary" id="ref-summary-text">已载入参考图，点击下方按钮即可提取画面标签</div>
+                    <label class="switch-label compact"><input type="checkbox" id="chk-keep-ref-outfit" /><span>连同参考图服装一起提取</span></label>
+                    <div class="ref-btn-row"><button class="btn-soft sm" id="btn-rechoose-ref">换一张</button><button class="btn-primary sm" id="btn-run-vision">开始反推</button></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="studio-dock-bar">
+              <button class="btn-generate" id="btn-generate"><span id="btn-generate-text">开始绘制</span></button>
+            </div>
           </div>
         </div>
       </section>

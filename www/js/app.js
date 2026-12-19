@@ -42,6 +42,7 @@ const state = {
   loraFilter: 'all',
   recipeCatalog: [],
   recipeFilter: 'all',
+  activeStudioDrawer: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -103,11 +104,12 @@ function updateEngineUI() {
     pill.textContent = ready ? 'ComfyUI 本地通道' : '点此配 ComfyUI';
     pill.classList.toggle('ok', ready);
   }
-  const comfyCard = $('comfy-studio-card');
-  if (comfyCard) {
-    comfyCard.style.display = state.activeEngine === 'comfy' ? '' : 'none';
-    if (state.activeEngine === 'comfy') renderComfyStudioPanel();
-  }
+  const isComfy = state.activeEngine === 'comfy';
+  if ($('cap-comfy-model')) $('cap-comfy-model').style.display = isComfy ? '' : 'none';
+  if ($('cap-comfy-lora')) $('cap-comfy-lora').style.display = isComfy ? '' : 'none';
+  if (!isComfy && (state.activeStudioDrawer === 'comfy-model' || state.activeStudioDrawer === 'comfy-lora')) toggleStudioDrawer(null);
+  if (isComfy) renderComfyStudioPanel();
+  updateStudioCapsules();
   updateCharRefVisibility();
   updatePromptPreview();
 }
@@ -119,6 +121,41 @@ function getSelectedOC() {
 function getSelectedOutfit(oc) {
   if (!oc || !state.selectedOutfitId) return null;
   return (oc.outfits || []).find((f) => f.id === state.selectedOutfitId) || null;
+}
+
+function toggleStudioDrawer(name, forceOpen = false) {
+  const next = !name ? null : (forceOpen ? name : (state.activeStudioDrawer === name ? null : name));
+  state.activeStudioDrawer = next;
+  document.querySelectorAll('.studio-drawer').forEach((el) => { el.style.display = next && el.id === `drawer-${next}` ? '' : 'none'; });
+  document.querySelectorAll('#studio-capsule-bar .capsule-chip').forEach((chip) => { chip.classList.toggle('open', Boolean(next && chip.dataset.drawer === next)); });
+}
+
+function updateStudioCapsules() {
+  const c = state.settings.comfy;
+  const modelCap = $('cap-comfy-model'), modelText = $('cap-comfy-model-text');
+  if (modelCap && modelText) {
+    const shortModel = (c.checkpoint || '').split(/[\\/]/).pop().replace(/\.(safetensors|ckpt|pt)$/i, '');
+    const wf = state.workflows.find((w) => w.id === c.workflowId);
+    modelText.textContent = shortModel ? shortModel.slice(0, 16) : (wf ? wf.name.slice(0, 14) : '模型 · 工作流');
+    modelCap.classList.toggle('has-value', Boolean(shortModel || wf));
+  }
+  const loraCap = $('cap-comfy-lora'), loraText = $('cap-comfy-lora-text');
+  if (loraCap && loraText) {
+    const n = (c.selectedLoras || []).filter((l) => l && l.enabled !== false).length;
+    loraText.textContent = n > 0 ? `LoRA · ${n}` : 'LoRA · 配方';
+    loraCap.classList.toggle('has-value', n > 0);
+  }
+  const ratioText = $('cap-ratio-text');
+  if (ratioText) {
+    const w = state.activeEngine === 'comfy' ? c.width : state.settings.nai.width;
+    const h = state.activeEngine === 'comfy' ? c.height : state.settings.nai.height;
+    const map = { '832x1216': '2:3 竖图', '1216x832': '3:2 横图', '1024x1024': '1:1 方图', '768x1344': '9:16 壁纸' };
+    ratioText.textContent = map[`${w}x${h}`] || `${w}×${h}`;
+  }
+  const ocCap = $('cap-oc'), ocText = $('cap-oc-text'), oc = getSelectedOC();
+  if (ocCap && ocText) { ocText.textContent = oc ? `OC · ${oc.name}` : 'OC（可选）'; ocCap.classList.toggle('has-value', Boolean(oc)); }
+  const refCap = $('cap-ref'), refText = $('cap-ref-text');
+  if (refCap && refText) { const hasRef = Boolean(state.refImageDataUrl); refText.textContent = hasRef ? '已载参考图' : '参考图反推'; refCap.classList.toggle('has-value', hasRef); }
 }
 
 function updateCharRefVisibility() {
@@ -160,6 +197,8 @@ function setStudioReferenceImage(dataUrl, summaryText) {
   $('ref-empty-view').style.display = 'none';
   $('ref-preview-view').style.display = 'flex';
   $('btn-clear-ref').style.display = 'inline-block';
+  updateStudioCapsules();
+  toggleStudioDrawer('ref', true);
 }
 
 /* ==================== OC 渲染与管理 ==================== */
@@ -749,6 +788,7 @@ function renderComfyStudioPanel() {
   if ($('studio-comfy-steps')) $('studio-comfy-steps').value = c.steps ?? 26;
   if ($('studio-comfy-cfg')) $('studio-comfy-cfg').value = c.cfg ?? 6.5;
   renderStudioLoraList();
+  updateStudioCapsules();
 }
 
 async function handleSyncComfy(fromSettings = false) {
@@ -936,6 +976,7 @@ function selectRatio(w, h) {
   document.querySelectorAll('.ratio-chip').forEach((c) => {
     c.classList.toggle('active', c.dataset.w === String(w) && c.dataset.h === String(h));
   });
+  updateStudioCapsules();
 }
 
 async function handleGenerate() {
@@ -951,7 +992,7 @@ async function handleGenerate() {
   const progress = $('gen-progress');
   btn.disabled = true;
   $('btn-generate-text').textContent = '绘制中...';
-  progress.style.display = 'block';
+  progress.style.display = 'flex';
   progress.textContent = state.activeEngine === 'nai'
     ? '正在连接 NovelAI 绘制中...'
     : '正在连接本地 ComfyUI...';
@@ -1007,10 +1048,12 @@ async function handleGenerate() {
     state.lastResult = savedArt;
     renderGallery();
 
+    $('stage-empty').style.display = 'none';
     $('result-img').src = savedArt.imageDataUrl;
+    $('result-img').style.display = 'block';
     $('result-meta-badge').textContent = `${savedArt.width}×${savedArt.height} · Seed ${savedArt.seed}`;
-    $('studio-result-card').style.display = 'block';
-    $('studio-result-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    $('stage-footer').style.display = 'flex';
+    $('studio-result-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
     showToast('绘制完成，已自动收入本地画册');
   } catch (err) {
     showToast(err.message || '绘制失败，请检查接口配置', 4200);
@@ -1081,7 +1124,12 @@ function bindEvents() {
     $('ref-empty-view').style.display = 'block';
     $('ref-preview-view').style.display = 'none';
     $('btn-clear-ref').style.display = 'none';
+    updateStudioCapsules();
   });
+  document.querySelectorAll('#studio-capsule-bar .capsule-chip').forEach((chip) => chip.addEventListener('click', () => toggleStudioDrawer(chip.dataset.drawer)));
+  document.querySelectorAll('[data-close-drawer]').forEach((btn) => btn.addEventListener('click', () => toggleStudioDrawer(null)));
+  $('btn-clear-prompt').addEventListener('click', () => { $('input-scene-tags').value = ''; $('input-extra-tags').value = ''; updatePromptPreview(); showToast('已清空提示词'); });
+  $('btn-result-view').addEventListener('click', () => { if (state.lastResult?.id) openViewerModal(state.lastResult.id); });
   $('input-ref-file').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1249,7 +1297,7 @@ function bindEvents() {
   $('btn-test-comfy').addEventListener('click', () => handleSyncComfy(true));
   $('btn-comfy-quick-sync').addEventListener('click', () => handleSyncComfy(false));
   $('btn-studio-import-wf').addEventListener('click', () => $('input-comfy-wf-file').click());
-  $('studio-comfy-workflow').addEventListener('change', (e) => { state.settings.comfy.workflowId = e.target.value; $('set-comfy-workflow').value = e.target.value; updateDeleteWorkflowBtn(); persistComfySettings(); });
+  $('studio-comfy-workflow').addEventListener('change', (e) => { state.settings.comfy.workflowId = e.target.value; $('set-comfy-workflow').value = e.target.value; updateDeleteWorkflowBtn(); persistComfySettings(); updateStudioCapsules(); });
   $('set-comfy-workflow').addEventListener('change', () => updateDeleteWorkflowBtn());
   $('btn-delete-comfy-wf').addEventListener('click', async () => {
     const id = $('set-comfy-workflow').value;
@@ -1261,7 +1309,7 @@ function bindEvents() {
     renderWorkflowSelect();
     showToast('已删除该自定义工作流');
   });
-  $('studio-comfy-model').addEventListener('change', (e) => { const { type, name } = decodeComfyModelValue(e.target.value); state.settings.comfy.checkpoint = name; state.settings.comfy.baseModelType = type; persistComfySettings(); });
+  $('studio-comfy-model').addEventListener('change', (e) => { const { type, name } = decodeComfyModelValue(e.target.value); state.settings.comfy.checkpoint = name; state.settings.comfy.baseModelType = type; persistComfySettings(); updateStudioCapsules(); });
   $('studio-comfy-sampler').addEventListener('change', (e) => { state.settings.comfy.sampler = e.target.value; persistComfySettings(); });
   $('studio-comfy-scheduler').addEventListener('change', (e) => { state.settings.comfy.scheduler = e.target.value; persistComfySettings(); });
   $('studio-comfy-steps').addEventListener('change', (e) => { state.settings.comfy.steps = Math.min(80, Math.max(1, Number(e.target.value) || 26)); persistComfySettings(); });
