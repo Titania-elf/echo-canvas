@@ -1,39 +1,55 @@
-name: 自动发布「回声绘境」在线预览页 (GitHub Pages)
+name: 自动打包「回声绘境」安卓安装包 (APK)
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: "pages"
-  cancel-in-progress: false
-
 jobs:
-  deploy-preview:
-    name: 发布在线预览页
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  build-apk:
+    name: 编译安卓 APK
     runs-on: ubuntu-latest
 
     steps:
       - name: 1. 拉取项目文件
         uses: actions/checkout@v4
 
-      - name: 2. 准备 GitHub Pages 环境
-        uses: actions/configure-pages@v5
-
-      - name: 3. 打包前端预览页面
-        uses: actions/upload-pages-artifact@v3
+      - name: 2. 准备 Node.js 环境
+        uses: actions/setup-node@v4
         with:
-          path: './www'
+          node-version: '20'
 
-      - name: 4. 发布到在线预览网址
-        id: deployment
-        uses: actions/deploy-pages@v4
+      - name: 3. 准备 Java 17 编译环境
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: 4. 安装打包组件
+        run: npm install
+
+      - name: 5. 生成并配置安卓工程（应用图标、权限、原生相册插件）
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          node scripts/configure-android.mjs
+          npx cap sync android
+
+      - name: 6. 编译安卓安装包 (APK)
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: 7. 整理安装包名称
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/debug/app-debug.apk "dist/回声绘境-v1.0.0.apk"
+
+      - name: 8. 上传可下载的 APK 安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: 回声绘境-安卓安装包-v1.0.0
+          path: dist/回声绘境-v1.0.0.apk
+          retention-days: 30
