@@ -5,9 +5,12 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
-    name: 编译安卓 APK
+    name: 编译并发布安卓 APK
     runs-on: ubuntu-latest
 
     steps:
@@ -28,28 +31,74 @@ jobs:
       - name: 4. 安装打包组件
         run: npm install
 
-      - name: 5. 生成并配置安卓工程（应用图标、权限、原生相册插件）
+      - name: 5. 准备固定签名密钥（优先使用 Secrets，否则使用仓库内置签名确保可覆盖安装）
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/echo-release.keystore"
+            echo "ECHO_KEYSTORE_PATH=$RUNNER_TEMP/echo-release.keystore" >> "$GITHUB_ENV"
+            echo "ECHO_KEYSTORE_PASS=$ANDROID_KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "ECHO_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ECHO_KEY_PASS=$ANDROID_KEY_PASS" >> "$GITHUB_ENV"
+            echo "[OK] 使用 Secrets 中的自定义签名密钥"
+          else
+            echo "[OK] 使用仓库内置固定签名密钥"
+          fi
+
+      - name: 6. 写入版本信息并配置安卓工程（图标、权限、原生插件、固定签名）
+        run: |
+          APP_VERSION=$(node -p "require('./package.json').version")
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          node scripts/build-ota.mjs --stamp-only
           if [ ! -d "android" ]; then
             npx cap add android
           fi
           node scripts/configure-android.mjs
           npx cap sync android
 
-      - name: 6. 编译安卓安装包 (APK)
+      - name: 7. 编译正式签名安卓安装包 (Release APK)
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
 
-      - name: 7. 整理安装包名称
+      - name: 8. 整理安装包并生成 APK 更新元数据
         run: |
           mkdir -p dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk "dist/回声绘境-v1.1.0.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/回声绘境-v${APP_VERSION}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/huisheng-huijing-latest.apk"
+          node scripts/build-ota.mjs --apk-meta "dist/huisheng-huijing-latest.apk" --out "dist/apk-meta.json"
 
-      - name: 8. 上传可下载的 APK 安装包
+      - name: 9. 上传 Actions 可下载安装包
         uses: actions/upload-artifact@v4
         with:
-          name: 回声绘境-安卓安装包-v1.1.0
-          path: dist/回声绘境-v1.1.0.apk
+          name: 回声绘境-安卓安装包-v${{ env.APP_VERSION }}
+          path: dist/回声绘境-v${{ env.APP_VERSION }}.apk
           retention-days: 30
+
+      - name: 10. 自动发布到 GitHub Releases（供手机端应用内自动更新）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RELEASE_TAG="latest"
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          RELEASE_NOTES="版本：v${APP_VERSION}（构建 #${GITHUB_RUN_NUMBER}）\n更新内容：${COMMIT_MSG}\n\n已使用固定签名打包，手机端可直接覆盖安装，OC 档案与画册数据完整保留。"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" \
+              --title "回声绘境 v${APP_VERSION}（最新安装包）" \
+              --notes "$(printf '%b' "$RELEASE_NOTES")"
+            gh release upload "$RELEASE_TAG" \
+              "dist/huisheng-huijing-latest.apk" \
+              "dist/apk-meta.json" \
+              --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              "dist/huisheng-huijing-latest.apk" \
+              "dist/apk-meta.json" \
+              --title "回声绘境 v${APP_VERSION}（最新安装包）" \
+              --notes "$(printf '%b' "$RELEASE_NOTES")"
+          fi

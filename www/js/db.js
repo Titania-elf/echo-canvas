@@ -168,4 +168,8 @@ export const DEFAULT_SETTINGS = {
     lastWebhookId: '',
     includePrompt: true,
   },
+  updater: {
+    autoCheck: true,
+    customManifestUrl: '',
+  },
 };

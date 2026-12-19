@@ -1,5 +1,19 @@
 import { db, DEFAULT_SETTINGS } from './db.js';
 import { compressImageFile, saveImageToSystemGallery, isNativeAndroid, shareImageToDiscordWebhook, shareImageViaSystem, formatDiscordPromptBlock, consumePendingShare, onIncomingShare, readClipboardText, smartHttpJson } from './native-bridge.js';
+import {
+  confirmBundleReady,
+  getNativeUpdateState,
+  getLocalBuildInfo,
+  onUpdateProgress,
+  checkForUpdates,
+  downloadOtaBundle,
+  applyStagedOta,
+  resetToBuiltinBundle,
+  downloadAndInstallApk,
+  installDownloadedApk,
+  openReleasePage,
+  formatBytes,
+} from './updater.js';
 import { reversePromptImage, fetchVisionModels, chatWithAI } from './vision.js';
 import { generateWithNAI } from './engine-nai.js';
 import { generateWithComfyUI, syncComfyEnvironment, fetchComfyLoras, fetchComfyLoraFolders, fetchLoraManagerRecipes, normalizeComfyApiWorkflow, normalizeFolderPath } from './engine-comfy.js';
@@ -41,6 +55,15 @@ const state = {
   workshopAttachImg: '',
   workshopSending: false,
   isGenerating: false,
+  updater: {
+    nativeState: null,
+    checking: false,
+    downloading: false,
+    latestResult: null,
+    barMode: '',
+    needInstallPermission: false,
+    statusMessage: '尚未检查更新',
+  },
 
   // Phase 2: Sites state
   activeSite: 'danbooru',
@@ -1249,6 +1272,10 @@ function openSettingsModal(defaultSubTab = 'vision') {
   $('set-pixiv-mirror').value = s.sites.pixivMirror || 'i.pixiv.re';
   $('set-danbooru-user').value = s.sites.danbooruUser || '';
   $('set-danbooru-key').value = s.sites.danbooruKey || '';
+
+  if ($('chk-auto-update')) $('chk-auto-update').checked = s.updater?.autoCheck !== false;
+  if ($('input-update-manifest-url')) $('input-update-manifest-url').value = s.updater?.customManifestUrl || '';
+  renderUpdaterPanel();
 
   switchSettingsTab(defaultSubTab);
   $('modal-settings').style.display = 'flex';
@@ -2769,8 +2796,15 @@ function bindEvents() {
     await db.setSetting('nai', state.settings.nai);
     await db.setSetting('comfy', state.settings.comfy);
     await db.setSetting('sites', state.settings.sites);
-    if (input-bridge-url) {
-      state.echoBridge = { url: input-bridge-url.value.trim(), autoGenerate: Boolean(chk-bridge-autogen?.checked ?? true) };
+    state.settings.updater = {
+      autoCheck: Boolean($('chk-auto-update')?.checked ?? true),
+      customManifestUrl: ($('input-update-manifest-url')?.value || '').trim(),
+    };
+    await db.setSetting('updater', state.settings.updater);
+    const bridgeUrlInput = $('input-bridge-url');
+    const bridgeAutoGenInput = $('chk-bridge-autogen');
+    if (bridgeUrlInput) {
+      state.echoBridge = { url: bridgeUrlInput.value.trim(), autoGenerate: Boolean(bridgeAutoGenInput?.checked ?? true) };
       await db.setSetting('echo_bridge', state.echoBridge);
       if (state.echoBridge.url) syncToEchoBridge({ silent: true });
     }
@@ -3361,6 +3395,357 @@ function bindPcPowerEvents() {
   $('btn-power-cancel')?.addEventListener('click', () => sendPcPowerAction('cancel'));
 }
 
+/* ==================== 双通道自动更新（Web 热更新 + APK 覆盖更新） ==================== */
+function setUpdateBadgeDot(visible) {
+  const dot = $('settings-update-dot');
+  if (dot) dot.style.display = visible ? 'block' : 'none';
+}
+
+function showOtaUpdateBar({ mode, label, desc, actionText }) {
+  const bar = $('ota-update-bar');
+  if (!bar) return;
+  state.updater.barMode = mode;
+  if ($('ota-bar-label')) $('ota-bar-label').textContent = label || '发现新版本';
+  if ($('ota-bar-desc')) $('ota-bar-desc').textContent = desc || '新版本已就绪';
+  if ($('btn-ota-bar-action')) $('btn-ota-bar-action').textContent = actionText || '立即应用';
+  bar.style.display = 'flex';
+  setUpdateBadgeDot(true);
+}
+
+function hideOtaUpdateBar() {
+  const bar = $('ota-update-bar');
+  if (bar) bar.style.display = 'none';
+}
+
+function setUpdateProgressUI({ visible, percent = 0, label = '' }) {
+  const wrap = $('update-progress-wrap');
+  const fill = $('update-progress-fill');
+  const text = $('update-progress-label');
+  if (!wrap) return;
+  wrap.style.display = visible ? 'block' : 'none';
+  if (fill) {
+    const pct = Math.max(0, Math.min(100, Number(percent) || 0));
+    fill.style.width = `${pct}%`;
+  }
+  if (text && label) text.textContent = label;
+}
+
+function renderUpdaterPanel() {
+  const buildInfo = getLocalBuildInfo();
+  const ns = state.updater.nativeState || {
+    isNative: isNativeAndroid(),
+    appVersion: buildInfo.appVersion,
+    nativeVersion: buildInfo.nativeVersion,
+    isUsingOta: false,
+    activeBundleId: '',
+    hasStagedBundle: false,
+    stagedBundleId: '',
+    stagedAppVersion: '',
+    stagedChangelog: '',
+    hasDownloadedApk: false,
+  };
+  const res = state.updater.latestResult;
+
+  const verEl = $('update-version-badge');
+  const modeEl = $('update-mode-badge');
+  const metaEl = $('update-meta-line');
+  const statusEl = $('update-status-text');
+  const changelogEl = $('update-changelog-box');
+  const btnCheck = $('btn-check-update');
+  const btnApplyOta = $('btn-apply-ota');
+  const btnDownloadApk = $('btn-download-apk');
+  const btnInstallAgain = $('btn-install-apk-again');
+  const btnResetBuiltin = $('btn-reset-builtin');
+
+  const currentBundleId = ns.activeBundleId || buildInfo.bundleId || 'local';
+  if (verEl) verEl.textContent = `v${buildInfo.appVersion || ns.appVersion}`;
+  if (modeEl) {
+    if (!ns.isNative) {
+      modeEl.textContent = '网页预览';
+      modeEl.classList.remove('ota');
+    } else if (ns.isUsingOta) {
+      modeEl.textContent = '热更新生效中';
+      modeEl.classList.add('ota');
+    } else {
+      modeEl.textContent = '安装包内置';
+      modeEl.classList.remove('ota');
+    }
+  }
+  if (metaEl) {
+    metaEl.textContent = `资源包：${currentBundleId} · 原生底座：v${ns.nativeVersion || buildInfo.nativeVersion}`;
+  }
+  if (statusEl) {
+    statusEl.textContent = state.updater.statusMessage || '尚未检查更新';
+  }
+
+  const changelogText = res?.apkMeta?.changelog || res?.manifest?.changelog || ns.stagedChangelog || '';
+  if (changelogEl) {
+    if (changelogText && (ns.hasStagedBundle || res?.status === 'apk_available' || res?.status === 'ota_ready' || res?.status === 'ota_available')) {
+      const targetVer = res?.apkMeta?.appVersion || res?.manifest?.appVersion || ns.stagedAppVersion || '';
+      const sizeHint = res?.status === 'apk_available' && res?.apkMeta?.apkSize
+        ? `（安装包 ${formatBytes(res.apkMeta.apkSize)}）`
+        : (res?.manifest?.bundleSize ? `（热更包 ${formatBytes(res.manifest.bundleSize)}）` : '');
+      changelogEl.textContent = `${targetVer ? `新版 v${targetVer}${sizeHint}\n` : ''}${changelogText}`;
+      changelogEl.style.display = 'block';
+    } else {
+      changelogEl.style.display = 'none';
+    }
+  }
+
+  if (btnCheck) {
+    btnCheck.disabled = state.updater.checking || state.updater.downloading;
+    btnCheck.textContent = state.updater.checking ? '正在检查更新…' : '立即检查更新';
+  }
+  if (btnApplyOta) {
+    btnApplyOta.style.display = ns.isNative && ns.hasStagedBundle ? 'inline-flex' : 'none';
+    btnApplyOta.disabled = state.updater.downloading;
+  }
+  if (btnDownloadApk) {
+    const showApkBtn = res?.status === 'apk_available' && Boolean(res?.apkMeta?.apkUrl);
+    btnDownloadApk.style.display = showApkBtn ? 'inline-flex' : 'none';
+    btnDownloadApk.disabled = state.updater.downloading;
+    btnDownloadApk.textContent = state.updater.downloading
+      ? '正在下载安装包…'
+      : `下载并安装新版 APK（v${res?.apkMeta?.appVersion || ''}）`;
+  }
+  if (btnInstallAgain) {
+    btnInstallAgain.style.display = ns.isNative && (state.updater.needInstallPermission || ns.hasDownloadedApk) && res?.status === 'apk_available'
+      ? 'inline-flex'
+      : 'none';
+  }
+  if (btnResetBuiltin) {
+    btnResetBuiltin.style.display = ns.isNative && ns.isUsingOta ? 'inline-flex' : 'none';
+  }
+}
+
+async function handleApplyStagedOta() {
+  try {
+    hideOtaUpdateBar();
+    showToast('正在切换到新版本…');
+    await applyStagedOta();
+  } catch (err) {
+    showToast(err?.message || '应用新版本失败');
+  }
+}
+
+async function handleDownloadApk() {
+  const apkMeta = state.updater.latestResult?.apkMeta;
+  if (!apkMeta?.apkUrl) {
+    openReleasePage(state.updater.latestResult?.manifest?.releasePageUrl);
+    return;
+  }
+  if (state.updater.downloading) return;
+  state.updater.downloading = true;
+  state.updater.needInstallPermission = false;
+  state.updater.statusMessage = `正在下载新版安装包 v${apkMeta.appVersion || ''}…`;
+  setUpdateProgressUI({ visible: true, percent: 2, label: '正在连接下载服务器…' });
+  renderUpdaterPanel();
+
+  try {
+    const res = await downloadAndInstallApk(apkMeta);
+    state.updater.nativeState = await getNativeUpdateState();
+    if (res?.status === 'need_permission') {
+      state.updater.needInstallPermission = true;
+      state.updater.statusMessage = '安装包已下好，请在系统设置中允许「回声绘境」安装应用，返回后点下方「继续安装」即可（数据完整保留）。';
+      showToast('请先允许「回声绘境」安装未知应用，返回后点继续安装');
+    } else if (res?.status === 'installing') {
+      state.updater.statusMessage = '已调起安卓系统安装界面，请点击「安装」完成覆盖升级（OC 档案与画册不会丢失）。';
+      hideOtaUpdateBar();
+    } else {
+      state.updater.statusMessage = '已在浏览器中打开安装包下载。';
+    }
+  } catch (err) {
+    state.updater.statusMessage = err?.message || '下载安装包失败，可点下方前往 Releases 手动下载';
+    showToast(state.updater.statusMessage);
+  } finally {
+    state.updater.downloading = false;
+    setUpdateProgressUI({ visible: false });
+    renderUpdaterPanel();
+  }
+}
+
+async function runUpdateCheck({ silent = false } = {}) {
+  if (state.updater.checking || state.updater.downloading) return;
+  state.updater.checking = true;
+  if (!silent) {
+    state.updater.statusMessage = '正在连接云端检查新版本…';
+    renderUpdaterPanel();
+  }
+
+  try {
+    const customManifestUrl = state.settings.updater?.customManifestUrl || '';
+    const res = await checkForUpdates({ customManifestUrl, ignoreFailed: !silent });
+    state.updater.latestResult = res;
+    state.updater.nativeState = res.nativeState;
+
+    if (res.status === 'up_to_date') {
+      state.updater.statusMessage = `当前已是最新版本（${res.currentBundleId}）`;
+      setUpdateBadgeDot(Boolean(res.nativeState?.hasStagedBundle));
+      if (!silent) showToast('当前已是最新版本');
+      return;
+    }
+
+    if (res.status === 'skipped_failed') {
+      state.updater.statusMessage = `检测到版本 ${res.manifest.bundleId}，但该版本上次启动异常已跳过；可手动点击检查重试。`;
+      return;
+    }
+
+    if (res.status === 'apk_building') {
+      state.updater.statusMessage = `发现底层更新 v${res.manifest.appVersion}，云端正在编译新版 APK，请 2～3 分钟后再检查。`;
+      if (!silent) showToast('新版 APK 正在云端编译，请稍后再试');
+      return;
+    }
+
+    if (res.status === 'apk_available') {
+      const ver = res.apkMeta?.appVersion || res.manifest?.appVersion || '';
+      const sizeStr = res.apkMeta?.apkSize ? ` · ${formatBytes(res.apkMeta.apkSize)}` : '';
+      state.updater.statusMessage = `发现新版安装包 v${ver}${sizeStr}（包含底层能力更新，覆盖安装保留全部数据）`;
+      showOtaUpdateBar({
+        mode: 'apk',
+        label: `发现新安装包 · v${ver}`,
+        desc: res.apkMeta?.changelog || '包含底层原生升级，点此下载并覆盖安装',
+        actionText: '下载更新',
+      });
+      if (!silent) showToast(`发现新版安装包 v${ver}`);
+      return;
+    }
+
+    if (res.status === 'ota_ready') {
+      const ver = res.manifest?.appVersion || res.nativeState?.stagedAppVersion || '';
+      state.updater.statusMessage = `新版本 v${ver} 热更新包已就绪，点击下方按钮立即生效（或下次启动自动生效）。`;
+      showOtaUpdateBar({
+        mode: 'ota',
+        label: `新版本已就绪 · v${ver}`,
+        desc: res.manifest?.changelog || '点此立即刷新应用，所有数据完整保留',
+        actionText: '立即应用',
+      });
+      if (!silent) showToast('新版本已就绪，点「立即应用」即可生效');
+      return;
+    }
+
+    if (res.status === 'ota_available') {
+      if (!res.nativeState?.isNative) {
+        state.updater.statusMessage = `云端已有新版 v${res.manifest.appVersion}（${res.manifest.bundleId}），网页预览刷新页面即可使用最新前端。`;
+        if (!silent) showToast('发现新版本，刷新网页即可生效');
+        return;
+      }
+
+      // Native Android: silently download and verify OTA bundle in background
+      state.updater.downloading = true;
+      state.updater.statusMessage = `发现新版本 v${res.manifest.appVersion}，正在后台下载热更新包…`;
+      if (!silent) {
+        setUpdateProgressUI({ visible: true, percent: 5, label: '正在下载热更新资源包…' });
+        renderUpdaterPanel();
+      }
+      try {
+        await downloadOtaBundle(res.manifest);
+        state.updater.nativeState = await getNativeUpdateState();
+        state.updater.latestResult = { ...res, status: 'ota_ready', nativeState: state.updater.nativeState };
+        state.updater.statusMessage = `新版本 v${res.manifest.appVersion} 已下载并校验完成，点下方按钮立即应用（或下次启动自动生效）。`;
+        showOtaUpdateBar({
+          mode: 'ota',
+          label: `新版本已就绪 · v${res.manifest.appVersion}`,
+          desc: res.manifest.changelog || '热更新已准备完毕，点此立即应用',
+          actionText: '立即应用',
+        });
+        if (!silent) showToast('热更新下载完成，点「立即应用」即可生效');
+      } finally {
+        state.updater.downloading = false;
+        setUpdateProgressUI({ visible: false });
+      }
+    }
+  } catch (err) {
+    state.updater.statusMessage = `检查更新失败：${err?.message || '请检查网络连接'}`;
+    if (!silent) showToast(state.updater.statusMessage);
+  } finally {
+    state.updater.checking = false;
+    renderUpdaterPanel();
+  }
+}
+
+function bindUpdaterEvents() {
+  $('btn-check-update')?.addEventListener('click', () => runUpdateCheck({ silent: false }));
+  $('btn-apply-ota')?.addEventListener('click', () => handleApplyStagedOta());
+  $('btn-download-apk')?.addEventListener('click', () => handleDownloadApk());
+  $('btn-install-apk-again')?.addEventListener('click', async () => {
+    try {
+      const res = await installDownloadedApk();
+      if (res?.status === 'need_permission') {
+        showToast('请先在系统设置中开启「允许安装未知应用」');
+      } else {
+        state.updater.needInstallPermission = false;
+        hideOtaUpdateBar();
+        renderUpdaterPanel();
+      }
+    } catch (err) {
+      showToast(err?.message || '无法调起安装界面');
+    }
+  });
+  $('btn-open-release-page')?.addEventListener('click', () => {
+    openReleasePage(state.updater.latestResult?.manifest?.releasePageUrl);
+  });
+  $('btn-reset-builtin')?.addEventListener('click', async () => {
+    try {
+      showToast('正在回退到安装包内置版本…');
+      await resetToBuiltinBundle();
+    } catch (err) {
+      showToast(err?.message || '回退失败');
+    }
+  });
+
+  $('btn-ota-bar-later')?.addEventListener('click', () => {
+    hideOtaUpdateBar();
+    if (state.updater.barMode === 'ota') {
+      showToast('已暂存新版本，下次打开 APP 会自动生效');
+    }
+  });
+  $('btn-ota-bar-close')?.addEventListener('click', () => hideOtaUpdateBar());
+  $('btn-ota-bar-action')?.addEventListener('click', () => {
+    if (state.updater.barMode === 'ota') {
+      handleApplyStagedOta();
+    } else if (state.updater.barMode === 'apk') {
+      hideOtaUpdateBar();
+      openSettingsModal('update');
+      handleDownloadApk();
+    }
+  });
+}
+
+async function initAutoUpdater() {
+  const ready = await confirmBundleReady();
+  if (ready?.rolledBackFrom) {
+    showToast('上次热更新启动异常，已自动回退到稳定版本');
+  }
+
+  state.updater.nativeState = await getNativeUpdateState();
+  onUpdateProgress((ev) => {
+    const pct = ev.percent >= 0 ? ev.percent : 0;
+    const label = ev.total > 0
+      ? `正在下载${ev.type === 'apk' ? '安装包' : '热更新包'} ${pct}%（${formatBytes(ev.downloaded)} / ${formatBytes(ev.total)}）`
+      : `正在下载${ev.type === 'apk' ? '安装包' : '热更新包'}（已下载 ${formatBytes(ev.downloaded)}）`;
+    setUpdateProgressUI({ visible: true, percent: pct, label });
+  });
+
+  if (state.updater.nativeState?.hasStagedBundle) {
+    const ver = state.updater.nativeState.stagedAppVersion || '';
+    state.updater.statusMessage = `新版本${ver ? ` v${ver}` : ''} 已准备就绪，点此立即应用。`;
+    showOtaUpdateBar({
+      mode: 'ota',
+      label: `新版本已就绪${ver ? ` · v${ver}` : ''}`,
+      desc: state.updater.nativeState.stagedChangelog || '点此立即应用新版本',
+      actionText: '立即应用',
+    });
+  }
+
+  renderUpdaterPanel();
+
+  if (state.settings.updater?.autoCheck !== false) {
+    setTimeout(() => {
+      runUpdateCheck({ silent: true });
+    }, 2200);
+  }
+}
+
 async function init() {
   const savedTheme = await db.getSetting('theme', 'light');
   const savedEngine = await db.getSetting('activeEngine', 'nai');
@@ -3370,6 +3755,7 @@ async function init() {
   const savedComfy = await db.getSetting('comfy', null);
   const savedSites = await db.getSetting('sites', null);
   const savedDiscord = await db.getSetting('discord', null);
+  const savedUpdater = await db.getSetting('updater', null);
   const savedSkills = await db.getSetting('prompt_skills', []);
   const savedDefVisionSkill = await db.getSetting('default_vision_skill_id', '');
   const savedPinBoards = await db.getSetting('pinterest_boards', []);
@@ -3381,6 +3767,7 @@ async function init() {
   if (savedComfy) state.settings.comfy = { ...state.settings.comfy, ...savedComfy };
   if (savedSites) state.settings.sites = { ...state.settings.sites, ...savedSites };
   if (savedDiscord) state.settings.discord = { ...state.settings.discord, ...savedDiscord };
+  if (savedUpdater) state.settings.updater = { ...state.settings.updater, ...savedUpdater };
   state.promptSkills = Array.isArray(savedSkills) ? savedSkills : [];
   state.defaultVisionSkillId = savedDefVisionSkill || '';
   state.pinterestBoards = Array.isArray(savedPinBoards) ? savedPinBoards : [];
@@ -3412,11 +3799,13 @@ async function init() {
   bindQuickShareAndPinterestEvents();
   bindEchoBridgeEvents();
   bindPcPowerEvents();
+  bindUpdaterEvents();
   startEchoBridgePolling();
   if (state.echoBridge?.url) { syncToEchoBridge({ silent: true }).then((ok) => { if (ok) pollEchoBridge(); }); }
   onIncomingShare((payload) => handleIncomingSharePayload(payload));
   const pendingShare = await consumePendingShare();
   if (pendingShare) handleIncomingSharePayload(pendingShare);
+  initAutoUpdater();
 }
 
 init().catch((err) => {

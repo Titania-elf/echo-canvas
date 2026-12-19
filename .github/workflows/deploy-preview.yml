@@ -1,4 +1,4 @@
-name: 自动发布「回声绘境」在线预览页 (GitHub Pages)
+name: 自动发布「回声绘境」在线预览页与热更新包 (GitHub Pages)
 
 on:
   push:
@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   deploy-preview:
-    name: 发布在线预览页
+    name: 发布预览页与热更新资源包
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -26,14 +26,22 @@ jobs:
       - name: 1. 拉取项目文件
         uses: actions/checkout@v4
 
-      - name: 2. 准备 GitHub Pages 环境
+      - name: 2. 准备 Node.js 环境
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 3. 生成版本清单与热更新资源包 (ota/manifest.json + ota/bundle.zip)
+        run: node scripts/build-ota.mjs --build-pages-dir dist-pages
+
+      - name: 4. 准备 GitHub Pages 环境
         uses: actions/configure-pages@v5
 
-      - name: 3. 打包前端预览页面
+      - name: 5. 打包前端预览页与 OTA 资源包
         uses: actions/upload-pages-artifact@v3
         with:
-          path: './www'
+          path: './dist-pages'
 
-      - name: 4. 发布到在线预览网址
+      - name: 6. 发布到 GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

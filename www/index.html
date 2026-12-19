@@ -59,10 +59,13 @@
           <span class="sb-label">电脑关机</span>
         </button>
         <button class="sb-action-btn" id="btn-settings" title="接口与引擎设置" aria-label="设置">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="3"></circle>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-          </svg>
+          <span class="sb-icon-wrap">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+            <span class="sb-update-dot" id="settings-update-dot" style="display:none;"></span>
+          </span>
           <span class="sb-label">设置</span>
         </button>
       </div>
@@ -495,6 +498,7 @@
         <button class="stab" data-stab="sites">图站</button>
         <button class="stab" data-stab="discord">Discord</button>
         <button class="stab" data-stab="bridge">回声之桥</button>
+        <button class="stab" data-stab="update">更新</button>
       </div>
       <div class="modal-body">
         <!-- 视觉反推设置 -->
@@ -598,6 +602,55 @@
             <button type="button" class="btn-soft sm" id="btn-bridge-disconnect">断开</button>
           </div>
           <div class="hint-text" id="bridge-status-text" style="margin-top:10px;">未连接</div>
+        </div>
+
+        <!-- 应用自动更新配置 -->
+        <div class="stab-panel" id="stab-update">
+          <div class="update-info-card">
+            <div class="update-info-top">
+              <div>
+                <div class="update-app-title">回声绘境 <span class="update-ver-pill" id="update-version-badge">v1.2.0</span></div>
+                <div class="update-meta-line" id="update-meta-line">资源包：— · 原生底座：v2</div>
+              </div>
+              <span class="update-mode-pill" id="update-mode-badge">内置版本</span>
+            </div>
+            <div class="update-status-msg" id="update-status-text">尚未检查更新</div>
+            <div class="update-changelog-box" id="update-changelog-box" style="display:none;"></div>
+            <div class="update-progress-wrap" id="update-progress-wrap" style="display:none;">
+              <div class="update-progress-track">
+                <div class="update-progress-fill" id="update-progress-fill" style="width:0%;"></div>
+              </div>
+              <div class="update-progress-label" id="update-progress-label">准备下载…</div>
+            </div>
+          </div>
+
+          <div class="update-action-stack">
+            <button type="button" class="btn-primary sm full" id="btn-check-update">立即检查更新</button>
+            <button type="button" class="btn-primary sm full" id="btn-apply-ota" style="display:none;">立即应用已下载的新版</button>
+            <button type="button" class="btn-primary sm full" id="btn-download-apk" style="display:none;">下载并安装新版 APK</button>
+            <button type="button" class="btn-soft sm full" id="btn-install-apk-again" style="display:none;">已授权，继续安装已下载的 APK</button>
+            <div class="row-inline" style="gap:8px;">
+              <button type="button" class="btn-soft sm" id="btn-open-release-page" style="flex:1;">前往 Releases 下载</button>
+              <button type="button" class="btn-soft sm" id="btn-reset-builtin" style="flex:1;display:none;">回退内置版本</button>
+            </div>
+          </div>
+
+          <label class="dc-toggle-row" style="margin-top:12px;">
+            <div>
+              <div class="dc-toggle-title">启动时自动检查并静默预下载</div>
+              <div class="hint-text" style="margin-top:2px;">前端功能更新会自动在后台下好并轻提示，原生底座升级则提醒安装新版 APK</div>
+            </div>
+            <input type="checkbox" id="chk-auto-update" class="dc-switch" checked />
+          </label>
+
+          <details class="update-adv-fold">
+            <summary>高级设置（自定义更新清单地址）</summary>
+            <div class="field-group" style="margin-top:8px;">
+              <label class="field-label">更新清单 URL（留空使用默认 GitHub Pages）</label>
+              <input type="url" id="input-update-manifest-url" class="input" placeholder="https://titania-elf.github.io/echo-canvas/ota/manifest.json" />
+              <div class="hint-text">所有本地 OC 档案、画册与接口配置均完整保留，且热更新自带异常自动回滚保护。</div>
+            </div>
+          </details>
         </div>
       </div>
       <div class="modal-foot">
@@ -908,7 +961,7 @@
     </div>
   </div>
 
-    <!-- 剪贴板新提示词浮动提示条 -->
+  <!-- 剪贴板新提示词浮动提示条 -->
   <div class="clip-prompt-bar" id="clipboard-prompt-bar" style="display:none;">
     <div class="clip-prompt-main">
       <div class="clip-prompt-label">检测到新提示词</div>
@@ -918,6 +971,19 @@
       <button class="btn-soft xs" id="btn-clip-fill" type="button">填入</button>
       <button class="btn-primary xs" id="btn-clip-gen" type="button">直接生图</button>
       <button class="clip-prompt-close" id="btn-clip-dismiss" type="button" aria-label="关闭">✕</button>
+    </div>
+  </div>
+
+  <!-- 自动更新就绪浮动提示条 -->
+  <div class="ota-update-bar" id="ota-update-bar" style="display:none;">
+    <div class="ota-bar-main">
+      <div class="ota-bar-label" id="ota-bar-label">发现新版本</div>
+      <div class="ota-bar-desc" id="ota-bar-desc">新版本已就绪，点此立即应用</div>
+    </div>
+    <div class="ota-bar-actions">
+      <button class="btn-soft xs" id="btn-ota-bar-later" type="button">稍后</button>
+      <button class="btn-primary xs" id="btn-ota-bar-action" type="button">立即应用</button>
+      <button class="clip-prompt-close" id="btn-ota-bar-close" type="button" aria-label="关闭">✕</button>
     </div>
   </div>
 
