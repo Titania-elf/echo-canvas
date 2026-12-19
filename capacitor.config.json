@@ -1,0 +1,18 @@
+{
+  "appId": "com.huisheng.huijing",
+  "appName": "回声绘境",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#f6f7fb"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}
