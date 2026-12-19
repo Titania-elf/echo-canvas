@@ -45,11 +45,11 @@ jobs:
       - name: 7. 整理安装包名称
         run: |
           mkdir -p dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk "dist/回声绘境-v1.0.0.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "dist/回声绘境-v1.1.0.apk"
 
       - name: 8. 上传可下载的 APK 安装包
         uses: actions/upload-artifact@v4
         with:
-          name: 回声绘境-安卓安装包-v1.0.0
-          path: dist/回声绘境-v1.0.0.apk
+          name: 回声绘境-安卓安装包-v1.1.0
+          path: dist/回声绘境-v1.1.0.apk
           retention-days: 30

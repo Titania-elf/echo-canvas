@@ -15,7 +15,7 @@
         <img src="assets/logo.png" alt="回声绘境" class="brand-logo" />
         <div class="brand-meta">
           <div class="brand-name">回声绘境</div>
-          <div class="brand-sub" id="topbar-status">白瓷画廊 · Phase 1</div>
+          <div class="brand-sub" id="topbar-status">白瓷画廊 · 回声绘境</div>
         </div>
       </div>
       <div class="topbar-actions">
@@ -37,7 +37,6 @@
     <main class="app-main no-bar">
       <!-- TAB 1: 创作工作台 -->
       <section class="tab-panel active" id="tab-studio">
-        <!-- 引擎切换条 -->
         <div class="engine-bar">
           <div class="segmented" role="tablist">
             <button class="seg-btn active" data-engine="nai">NovelAI</button>
@@ -75,7 +74,7 @@
               <div class="ref-empty-icon">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
               </div>
-              <div class="ref-empty-title">从手机相册选择参考图</div>
+              <div class="ref-empty-title">从手机相册选择参考图，或去「图站」挑图</div>
               <div class="ref-empty-sub">自动提取构图、光影与氛围，并剥离原图角色外貌</div>
             </div>
             <div class="ref-preview" id="ref-preview-view" style="display:none;">
@@ -95,8 +94,8 @@
           </div>
 
           <div class="field-group" style="margin-top:10px;">
-            <label class="field-label">场景与构图标签（反推结果可自由微调）</label>
-            <textarea id="input-scene-tags" class="textarea" rows="3" placeholder="可直接手动输入画面描述，或上传参考图后一键反推填入…"></textarea>
+            <label class="field-label">场景与构图标签（反推或图站提取后可自由微调）</label>
+            <textarea id="input-scene-tags" class="textarea" rows="3" placeholder="可直接手动输入画面描述，或上传参考图 / 从图站一键提取…"></textarea>
           </div>
         </div>
 
@@ -164,20 +163,62 @@
         <div class="oc-grid" id="oc-library-grid"></div>
       </section>
 
-      <!-- TAB 3: 图站（第二阶段预留） -->
+      <!-- TAB 3: 图站（第二阶段完整版：Danbooru & Pixiv） -->
       <section class="tab-panel" id="tab-sites">
-        <div class="phase2-card">
-          <img src="assets/logo.png" alt="回声绘境" class="phase2-logo" />
-          <div class="phase2-tag">第二阶段即将上线</div>
-          <h2 class="phase2-title">Danbooru &amp; P站 原生图站浏览</h2>
-          <p class="phase2-desc">
-            第一阶段已为你打通完整的本地 OC 档案、手机相册参考图视觉反推，以及 NovelAI / 本地 ComfyUI 双引擎生图闭环。
-          </p>
-          <p class="phase2-desc">
-            第二阶段将直接在这里接入原生 Danbooru 与 Pixiv 图集浏览、官方标签一键提取与一键送入反推，无需折腾浏览器跨域。
-          </p>
-          <button class="btn-primary" id="btn-jump-to-ref">先用手机相册选图反推</button>
+        <div class="site-header-bar">
+          <div class="segmented" role="tablist">
+            <button class="seg-btn active" data-site="danbooru">Danbooru</button>
+            <button class="seg-btn" data-site="pixiv">Pixiv (P站)</button>
+          </div>
+          <button class="status-pill" id="btn-site-settings">图站配置</button>
         </div>
+
+        <!-- 搜索栏 -->
+        <div class="card site-search-card">
+          <div class="input-action-row">
+            <input type="text" id="input-site-query" class="input" placeholder="输入英文标签，如 scenery sunset 或 cherry_blossoms" />
+            <button class="btn-primary sm" id="btn-site-search">搜索</button>
+          </div>
+
+          <!-- Danbooru 快捷灵感词 + 分级 -->
+          <div id="danbooru-controls" class="site-subcontrols">
+            <div class="chip-strip no-bar" id="danbooru-quick-chips">
+              <button class="chip active" data-q="">每日精选</button>
+              <button class="chip" data-q="scenery lighting">光影氛围</button>
+              <button class="chip" data-q="cherry_blossoms">樱花和风</button>
+              <button class="chip" data-q="night_sky stars">星夜霓虹</button>
+              <button class="chip" data-q="indoors window sunlight">午后窗景</button>
+              <button class="chip" data-q="rain umbrella">雨夜情绪</button>
+            </div>
+            <div class="rating-row">
+              <span class="field-label" style="margin:0;">内容分级：</span>
+              <div class="rating-pills">
+                <button class="mini-pill active" data-rating="general">全年龄</button>
+                <button class="mini-pill" data-rating="sensitive">含微露</button>
+                <button class="mini-pill" data-rating="all">全部</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Pixiv 榜单 / 搜索 / PID 模式 -->
+          <div id="pixiv-controls" class="site-subcontrols" style="display:none;">
+            <div class="chip-strip no-bar" id="pixiv-mode-chips">
+              <button class="chip active" data-pmode="daily">日榜</button>
+              <button class="chip" data-pmode="weekly">周榜</button>
+              <button class="chip" data-pmode="monthly">月榜</button>
+              <button class="chip" data-pmode="search">关键词搜索</button>
+              <button class="chip" data-pmode="pid">作品 PID 查找</button>
+            </div>
+            <div class="hint-text" id="pixiv-env-hint">
+              支持直接浏览榜单、搜索与输入 PID，点开作品可一键送去反推或提取标签。
+            </div>
+          </div>
+        </div>
+
+        <!-- 图站瀑布网格 -->
+        <div class="site-status-bar" id="site-status-bar" style="display:none;"></div>
+        <div class="gallery-grid" id="site-results-grid"></div>
+        <button class="btn-soft full" id="btn-site-more" style="display:none;">加载下一页</button>
       </section>
 
       <!-- TAB 4: 本地画册 -->
@@ -264,17 +305,18 @@
     </div>
   </div>
 
-  <!-- 弹窗：接口与引擎设置 -->
+  <!-- 弹窗：接口与引擎设置（4 标签：视觉反推 / NovelAI / ComfyUI / 图站） -->
   <div class="modal-backdrop" id="modal-settings" style="display:none;">
     <div class="modal-sheet no-bar">
       <div class="modal-head">
         <h3>接口与引擎设置</h3>
         <button class="icon-btn sm" data-close="modal-settings">✕</button>
       </div>
-      <div class="settings-tabs">
+      <div class="settings-tabs four-tabs">
         <button class="stab active" data-stab="vision">视觉反推</button>
         <button class="stab" data-stab="nai">NovelAI</button>
         <button class="stab" data-stab="comfy">ComfyUI</button>
+        <button class="stab" data-stab="sites">图站</button>
       </div>
       <div class="modal-body">
         <!-- 视觉反推设置 -->
@@ -382,9 +424,53 @@
             <div class="hint-text">支持在 JSON 中写 {{positive}} / {{negative}}，不写也会自动识别节点替换</div>
           </div>
         </div>
+
+        <!-- 图站设置（均选填） -->
+        <div class="stab-panel" id="stab-sites">
+          <div class="field-group">
+            <label class="field-label">Pixiv PHPSESSID（选填，不填也能逛榜单）</label>
+            <input type="password" id="set-pixiv-cookie" class="input" placeholder="填了可解锁更完整的 P站搜索结果" />
+          </div>
+          <div class="field-group">
+            <label class="field-label">Pixiv 网页预览图床反代域（选填）</label>
+            <input type="text" id="set-pixiv-mirror" class="input" placeholder="i.pixiv.re" />
+            <div class="hint-text">手机 APP 内默认原生直连，网页预览时自动走此反代域</div>
+          </div>
+          <div class="two-col">
+            <div class="field-group">
+              <label class="field-label">Danbooru 用户名（选填）</label>
+              <input type="text" id="set-danbooru-user" class="input" placeholder="留空免登浏览" />
+            </div>
+            <div class="field-group">
+              <label class="field-label">Danbooru API Key（选填）</label>
+              <input type="password" id="set-danbooru-key" class="input" placeholder="留空免登浏览" />
+            </div>
+          </div>
+        </div>
       </div>
       <div class="modal-foot">
         <button class="btn-primary full" id="btn-save-settings">保存全部设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：图站作品详情（一键送去反推 / 提取纯场景词 / 存图） -->
+  <div class="modal-backdrop" id="modal-site-detail" style="display:none;">
+    <div class="modal-sheet viewer-sheet no-bar">
+      <div class="modal-head">
+        <h3 id="site-detail-title">图站作品详情</h3>
+        <button class="icon-btn sm" data-close="modal-site-detail">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="viewer-img-box">
+          <img id="site-detail-img" alt="图站作品大图" />
+        </div>
+        <div class="viewer-meta" id="site-detail-meta"></div>
+        <div class="tag-cloud" id="site-detail-tags"></div>
+      </div>
+      <div class="modal-foot site-detail-foot">
+        <button class="btn-soft" id="btn-site-extract-tags">提取纯场景词</button>
+        <button class="btn-primary" id="btn-site-send-vision">送去视觉反推</button>
       </div>
     </div>
   </div>

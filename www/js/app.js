@@ -1,8 +1,14 @@
 import { db, DEFAULT_SETTINGS } from './db.js';
-import { compressImageFile, saveImageToSystemGallery } from './native-bridge.js';
+import { compressImageFile, saveImageToSystemGallery, isNativeAndroid } from './native-bridge.js';
 import { reversePromptImage } from './vision.js';
 import { generateWithNAI } from './engine-nai.js';
 import { generateWithComfyUI, testComfyConnection } from './engine-comfy.js';
+import {
+  fetchDanbooruPosts,
+  fetchPixivArtworks,
+  fetchRemoteImageAsDataUrl,
+  resolvePixivImageUrl,
+} from './sites.js';
 
 const state = {
   theme: 'light',
@@ -21,6 +27,17 @@ const state = {
   lastResult: null,
   viewingArtId: null,
   isGenerating: false,
+
+  // Phase 2: Sites state
+  activeSite: 'danbooru',
+  danbooruRating: 'general',
+  pixivMode: 'daily',
+  sitePage: 1,
+  siteItems: [],
+  siteLoadedOnce: false,
+  siteLoading: false,
+  viewingSiteItem: null,
+  pixivThumbCache: new Map(),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -62,10 +79,13 @@ function switchTab(tabName) {
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabName);
   });
+  if (tabName === 'sites' && !state.siteLoadedOnce) {
+    loadSitePosts(true);
+  }
 }
 
 function updateEngineUI() {
-  document.querySelectorAll('.seg-btn').forEach((btn) => {
+  document.querySelectorAll('.engine-bar .seg-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.engine === state.activeEngine);
   });
 
@@ -122,6 +142,15 @@ function assemblePrompts() {
 function updatePromptPreview() {
   const { positive } = assemblePrompts();
   $('prompt-preview-text').textContent = positive || '（请先选择 OC 或输入画面描述）';
+}
+
+function setStudioReferenceImage(dataUrl, summaryText) {
+  state.refImageDataUrl = dataUrl;
+  $('ref-preview-img').src = dataUrl;
+  $('ref-summary-text').textContent = summaryText || '参考图已载入，点击「开始反推」自动提取构图与氛围';
+  $('ref-empty-view').style.display = 'none';
+  $('ref-preview-view').style.display = 'flex';
+  $('btn-clear-ref').style.display = 'inline-block';
 }
 
 /* ==================== OC 渲染与管理 ==================== */
@@ -271,6 +300,209 @@ function openOcModal(ocId = null) {
   $('modal-oc').style.display = 'flex';
 }
 
+/* ==================== Phase 2：图站浏览（Danbooru & Pixiv） ==================== */
+function updateSiteTabUI() {
+  document.querySelectorAll('.site-header-bar .seg-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.site === state.activeSite);
+  });
+
+  const isDan = state.activeSite === 'danbooru';
+  $('danbooru-controls').style.display = isDan ? 'flex' : 'none';
+  $('pixiv-controls').style.display = isDan ? 'none' : 'flex';
+  $('input-site-query').placeholder = isDan
+    ? '输入英文标签，如 scenery sunset 或 cherry_blossoms'
+    : state.pixivMode === 'pid'
+      ? '输入 P站作品 PID（纯数字）或作品网址'
+      : '输入关键词搜 P站，或直接点下方日榜 / 周榜';
+
+  if (!isDan && !isNativeAndroid()) {
+    $('pixiv-env-hint').textContent = '提示：P站接口在浏览器网页端会受跨域限制，装好新版安卓 APP 后即可直接原生畅览 P站榜单与原图。';
+  }
+}
+
+async function loadSitePosts(reset = true) {
+  if (state.siteLoading) return;
+  state.siteLoading = true;
+  if (reset) {
+    state.sitePage = 1;
+    state.siteItems = [];
+    $('site-results-grid').innerHTML = `<div class="empty-state">正在连接 ${state.activeSite === 'danbooru' ? 'Danbooru' : 'Pixiv (P站)'} 拉取图集...</div>`;
+    $('btn-site-more').style.display = 'none';
+  } else {
+    $('btn-site-more').textContent = '加载中...';
+  }
+
+  const query = $('input-site-query').value.trim();
+
+  try {
+    let items = [];
+    if (state.activeSite === 'danbooru') {
+      items = await fetchDanbooruPosts({
+        query,
+        rating: state.danbooruRating,
+        page: state.sitePage,
+        limit: 20,
+        sitesConfig: state.settings.sites,
+      });
+    } else {
+      const mode = query && state.pixivMode !== 'pid' && !/^\d{5,12}$/.test(query)
+        ? 'search'
+        : state.pixivMode;
+      items = await fetchPixivArtworks({
+        mode,
+        query,
+        page: state.sitePage,
+        sitesConfig: state.settings.sites,
+      });
+    }
+
+    state.siteLoadedOnce = true;
+    state.siteItems = reset ? items : [...state.siteItems, ...items];
+    renderSiteResults();
+
+    const bar = $('site-status-bar');
+    bar.style.display = 'block';
+    bar.textContent = `${state.activeSite === 'danbooru' ? 'Danbooru' : 'Pixiv'} · 已加载 ${state.siteItems.length} 张作品`;
+    $('btn-site-more').style.display = items.length >= 12 ? 'block' : 'none';
+    $('btn-site-more').textContent = '加载下一页';
+  } catch (err) {
+    if (reset) {
+      $('site-results-grid').innerHTML = `<div class="empty-state">${escapeHtml(err.message || '拉取失败，请检查网络连接')}</div>`;
+    } else {
+      showToast(err.message || '加载下一页失败', 3400);
+      $('btn-site-more').textContent = '加载下一页';
+    }
+  } finally {
+    state.siteLoading = false;
+  }
+}
+
+function renderSiteResults() {
+  const grid = $('site-results-grid');
+  if (!state.siteItems.length) {
+    grid.innerHTML = `<div class="empty-state">没有找到匹配的作品，换个关键词或切换榜单试试吧。</div>`;
+    return;
+  }
+
+  grid.innerHTML = state.siteItems
+    .map((item, idx) => {
+      const imgSrc = item.source === 'pixiv'
+        ? (state.pixivThumbCache.get(item.thumbUrl) || resolvePixivImageUrl(item.thumbUrl, state.settings.sites))
+        : item.thumbUrl;
+      const badge = item.source === 'pixiv' ? (item.score || 'Pixiv') : `★ ${item.score}`;
+      return `<div class="art-card" data-site-idx="${idx}">
+        <img src="${escapeHtml(imgSrc)}" data-px-url="${item.source === 'pixiv' ? escapeHtml(item.thumbUrl) : ''}" alt="${escapeHtml(item.title)}" loading="lazy" />
+        <div class="art-card-overlay">
+          <span class="art-card-title">${escapeHtml(item.title)}</span>
+          <span class="art-engine-tag">${escapeHtml(badge)}</span>
+        </div>
+      </div>`;
+    })
+    .join('');
+
+  grid.querySelectorAll('.art-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      const item = state.siteItems[Number(card.dataset.siteIdx)];
+      if (item) openSiteDetailModal(item);
+    });
+  });
+
+  // 在安卓原生端异步用 Referer 拉取 Pixiv 缩略图，避免 403
+  if (state.activeSite === 'pixiv' && isNativeAndroid()) {
+    grid.querySelectorAll('img[data-px-url]').forEach(async (imgEl) => {
+      const rawUrl = imgEl.dataset.pxUrl;
+      if (!rawUrl) return;
+      if (state.pixivThumbCache.has(rawUrl)) {
+        imgEl.src = state.pixivThumbCache.get(rawUrl);
+        return;
+      }
+      try {
+        const dataUrl = await fetchRemoteImageAsDataUrl(rawUrl, 'pixiv', state.settings.sites);
+        state.pixivThumbCache.set(rawUrl, dataUrl);
+        imgEl.src = dataUrl;
+      } catch {
+        // Keep fallback
+      }
+    });
+  }
+}
+
+async function openSiteDetailModal(item) {
+  state.viewingSiteItem = item;
+  $('site-detail-title').textContent = item.title || '图站作品详情';
+  $('site-detail-img').src = item.source === 'pixiv'
+    ? (state.pixivThumbCache.get(item.thumbUrl) || resolvePixivImageUrl(item.fullUrl, state.settings.sites))
+    : item.fullUrl;
+
+  $('site-detail-meta').innerHTML = [
+    `<span class="meta-tag">${item.source === 'pixiv' ? 'Pixiv (P站)' : 'Danbooru'}</span>`,
+    `<span class="meta-tag">画师：${escapeHtml(item.artist)}</span>`,
+    item.width && item.height ? `<span class="meta-tag">${item.width}×${item.height}</span>` : '',
+    `<span class="meta-tag">ID: ${escapeHtml(item.id)}</span>`,
+  ].join('');
+
+  const tags = item.allTagsDisplay || [];
+  $('site-detail-tags').innerHTML = tags.length
+    ? tags.map((t) => `<span class="tag-chip">${escapeHtml(t)}</span>`).join('')
+    : `<span class="hint-text">暂无标签，可直接点右下角「送去视觉反推」</span>`;
+
+  $('modal-site-detail').style.display = 'flex';
+
+  // 安卓端自动加载高清大图
+  if (item.source === 'pixiv' && isNativeAndroid()) {
+    try {
+      const fullDataUrl = await fetchRemoteImageAsDataUrl(item.fullUrl, 'pixiv', state.settings.sites);
+      if (state.viewingSiteItem?.id === item.id) {
+        $('site-detail-img').src = fullDataUrl;
+        item._cachedFullDataUrl = fullDataUrl;
+      }
+    } catch {
+      // keep preview
+    }
+  }
+}
+
+async function handleSiteSendToVision() {
+  const item = state.viewingSiteItem;
+  if (!item) return;
+  const btn = $('btn-site-send-vision');
+  btn.disabled = true;
+  btn.textContent = '载入原图中...';
+
+  try {
+    const dataUrl = item._cachedFullDataUrl
+      || await fetchRemoteImageAsDataUrl(item.fullUrl || item.thumbUrl, item.source, state.settings.sites);
+
+    setStudioReferenceImage(
+      dataUrl,
+      `已从 ${item.source === 'pixiv' ? 'Pixiv' : 'Danbooru'} 载入「${item.title}」，点击「开始反推」即可提取场景构图`
+    );
+    $('modal-site-detail').style.display = 'none';
+    switchTab('studio');
+    showToast('已送入创作页参考图，点「开始反推」即可');
+  } catch (err) {
+    showToast(`载入图片失败：${err.message}`, 3600);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '送去视觉反推';
+  }
+}
+
+function handleSiteExtractCleanTags() {
+  const item = state.viewingSiteItem;
+  if (!item) return;
+  const tags = (item.cleanSceneTags || item.generalTags || '').trim();
+  if (!tags) {
+    showToast('这张图没有可提取的官方标签，试试直接「送去视觉反推」');
+    return;
+  }
+  $('input-scene-tags').value = tags;
+  updatePromptPreview();
+  $('modal-site-detail').style.display = 'none';
+  switchTab('studio');
+  showToast('已自动剥离原角色外貌词并填入创作页');
+}
+
 /* ==================== 画册渲染与查看 ==================== */
 function renderGallery() {
   $('gallery-count-sub').textContent = `已收藏 ${state.gallery.length} 张作品`;
@@ -285,7 +517,7 @@ function renderGallery() {
       (art) => `<div class="art-card" data-art-id="${art.id}">
         <img src="${art.imageDataUrl}" alt="${escapeHtml(art.ocName || '作品')}" loading="lazy" />
         <div class="art-card-overlay">
-          <span>${escapeHtml(art.ocName || '自由创作')}</span>
+          <span class="art-card-title">${escapeHtml(art.ocName || '自由创作')}</span>
           <span class="art-engine-tag">${art.engine === 'comfy' ? 'ComfyUI' : 'NAI'}</span>
         </div>
       </div>`
@@ -336,6 +568,11 @@ function openSettingsModal(defaultSubTab = 'vision') {
   renderWorkflowSelect();
   $('set-comfy-workflow').value = s.comfy.workflowId || 'builtin_sdxl';
 
+  $('set-pixiv-cookie').value = s.sites.pixivCookie || '';
+  $('set-pixiv-mirror').value = s.sites.pixivMirror || 'i.pixiv.re';
+  $('set-danbooru-user').value = s.sites.danbooruUser || '';
+  $('set-danbooru-key').value = s.sites.danbooruKey || '';
+
   switchSettingsTab(defaultSubTab);
   $('modal-settings').style.display = 'flex';
 }
@@ -358,7 +595,7 @@ function renderWorkflowSelect() {
 /* ==================== 核心动作：视觉反推 & 双引擎生图 ==================== */
 async function handleRunVision() {
   if (!state.refImageDataUrl) {
-    showToast('请先从手机相册选择一张参考图');
+    showToast('请先选择一张参考图');
     return;
   }
   const btn = $('btn-run-vision');
@@ -375,7 +612,6 @@ async function handleRunVision() {
     $('input-scene-tags').value = res.sceneTags;
     $('ref-summary-text').textContent = res.summaryZh;
 
-    // Auto-match suggested aspect ratio
     const ratioMap = {
       portrait: ['832', '1216'],
       landscape: ['1216', '832'],
@@ -491,25 +727,22 @@ async function handleGenerate() {
 
 /* ==================== 事件绑定与初始化 ==================== */
 function bindEvents() {
-  // Bottom nav
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
 
-  // Theme toggle
   $('btn-theme').addEventListener('click', async () => {
     applyTheme(state.theme === 'light' ? 'dark' : 'light');
     await db.setSetting('theme', state.theme);
   });
 
-  // Settings modal
-  $('btn-settings').addEventListener('click', () => openSettingsModal(state.activeEngine === 'comfy' ? 'comfy' : 'vision'));
+  $('btn-settings').addEventListener('click', () => openSettingsModal(state.activeTab === 'sites' ? 'sites' : state.activeEngine === 'comfy' ? 'comfy' : 'vision'));
   $('btn-engine-pill').addEventListener('click', () => openSettingsModal(state.activeEngine));
+  $('btn-site-settings').addEventListener('click', () => openSettingsModal('sites'));
   document.querySelectorAll('.stab').forEach((btn) => {
     btn.addEventListener('click', () => switchSettingsTab(btn.dataset.stab));
   });
 
-  // Close modals
   document.querySelectorAll('[data-close]').forEach((btn) => {
     btn.addEventListener('click', () => {
       $(btn.dataset.close).style.display = 'none';
@@ -521,8 +754,7 @@ function bindEvents() {
     });
   });
 
-  // Engine switch
-  document.querySelectorAll('.seg-btn').forEach((btn) => {
+  document.querySelectorAll('.engine-bar .seg-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       state.activeEngine = btn.dataset.engine;
       await db.setSetting('activeEngine', state.activeEngine);
@@ -530,12 +762,10 @@ function bindEvents() {
     });
   });
 
-  // Ratio chips
   document.querySelectorAll('.ratio-chip').forEach((chip) => {
     chip.addEventListener('click', () => selectRatio(chip.dataset.w, chip.dataset.h));
   });
 
-  // Prompt preview toggle
   $('btn-toggle-prompt-preview').addEventListener('click', () => {
     const box = $('prompt-preview-box');
     const show = box.style.display === 'none';
@@ -546,7 +776,6 @@ function bindEvents() {
   $('input-scene-tags').addEventListener('input', updatePromptPreview);
   $('input-extra-tags').addEventListener('input', updatePromptPreview);
 
-  // Reference image pick & vision reverse
   $('ref-empty-view').addEventListener('click', () => $('input-ref-file').click());
   $('btn-rechoose-ref').addEventListener('click', () => $('input-ref-file').click());
   $('btn-clear-ref').addEventListener('click', () => {
@@ -560,19 +789,14 @@ function bindEvents() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      state.refImageDataUrl = await compressImageFile(file, 1024, 0.86);
-      $('ref-preview-img').src = state.refImageDataUrl;
-      $('ref-summary-text').textContent = '参考图已载入，点击「开始反推」自动提取构图与氛围';
-      $('ref-empty-view').style.display = 'none';
-      $('ref-preview-view').style.display = 'flex';
-      $('btn-clear-ref').style.display = 'inline-block';
+      const dataUrl = await compressImageFile(file, 1024, 0.86);
+      setStudioReferenceImage(dataUrl);
     } catch (err) {
       showToast(err.message || '图片读取失败');
     }
   });
   $('btn-run-vision').addEventListener('click', handleRunVision);
 
-  // Generate
   $('btn-generate').addEventListener('click', handleGenerate);
   $('btn-result-again').addEventListener('click', () => {
     $('input-seed').value = '';
@@ -590,6 +814,60 @@ function bindEvents() {
       showToast(err.message || '保存失败');
     }
   });
+
+  // Phase 2: Sites events
+  document.querySelectorAll('.site-header-bar .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.activeSite = btn.dataset.site;
+      updateSiteTabUI();
+      loadSitePosts(true);
+    });
+  });
+
+  $('btn-site-search').addEventListener('click', () => loadSitePosts(true));
+  $('input-site-query').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') loadSitePosts(true);
+  });
+
+  $('danbooru-quick-chips').querySelectorAll('.chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      $('danbooru-quick-chips').querySelectorAll('.chip').forEach((c) => c.classList.remove('active'));
+      chip.classList.add('active');
+      $('input-site-query').value = chip.dataset.q || '';
+      loadSitePosts(true);
+    });
+  });
+
+  document.querySelectorAll('.rating-pills .mini-pill').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      document.querySelectorAll('.rating-pills .mini-pill').forEach((p) => p.classList.remove('active'));
+      pill.classList.add('active');
+      state.danbooruRating = pill.dataset.rating;
+      loadSitePosts(true);
+    });
+  });
+
+  $('pixiv-mode-chips').querySelectorAll('.chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      $('pixiv-mode-chips').querySelectorAll('.chip').forEach((c) => c.classList.remove('active'));
+      chip.classList.add('active');
+      state.pixivMode = chip.dataset.pmode;
+      updateSiteTabUI();
+      if (['daily', 'weekly', 'monthly'].includes(state.pixivMode)) {
+        $('input-site-query').value = '';
+        loadSitePosts(true);
+      } else {
+        $('input-site-query').focus();
+      }
+    });
+  });
+
+  $('btn-site-more').addEventListener('click', () => {
+    state.sitePage += 1;
+    loadSitePosts(false);
+  });
+  $('btn-site-send-vision').addEventListener('click', handleSiteSendToVision);
+  $('btn-site-extract-tags').addEventListener('click', handleSiteExtractCleanTags);
 
   // OC modal actions
   $('btn-quick-new-oc').addEventListener('click', () => openOcModal());
@@ -662,7 +940,6 @@ function bindEvents() {
     showToast('已删除该 OC 档案');
   });
 
-  // Settings save & ComfyUI test / workflow import
   $('btn-test-comfy').addEventListener('click', async () => {
     const url = $('set-comfy-url').value.trim();
     $('comfy-test-result').textContent = '正在测试连接...';
@@ -726,22 +1003,23 @@ function bindEvents() {
       steps: Number($('set-comfy-steps').value) || 26,
       cfg: Number($('set-comfy-cfg').value) || 6.5,
     };
+    state.settings.sites = {
+      ...state.settings.sites,
+      pixivCookie: $('set-pixiv-cookie').value.trim(),
+      pixivMirror: $('set-pixiv-mirror').value.trim() || 'i.pixiv.re',
+      danbooruUser: $('set-danbooru-user').value.trim(),
+      danbooruKey: $('set-danbooru-key').value.trim(),
+    };
 
     await db.setSetting('vision', state.settings.vision);
     await db.setSetting('nai', state.settings.nai);
     await db.setSetting('comfy', state.settings.comfy);
+    await db.setSetting('sites', state.settings.sites);
     updateEngineUI();
     $('modal-settings').style.display = 'none';
     showToast('设置已保存到手机本地');
   });
 
-  // Phase 2 jump button
-  $('btn-jump-to-ref').addEventListener('click', () => {
-    switchTab('studio');
-    setTimeout(() => $('input-ref-file').click(), 180);
-  });
-
-  // Viewer actions
   $('btn-viewer-save').addEventListener('click', async () => {
     const art = state.gallery.find((a) => a.id === state.viewingArtId);
     if (!art) return;
@@ -786,10 +1064,12 @@ async function init() {
   const savedVision = await db.getSetting('vision', null);
   const savedNai = await db.getSetting('nai', null);
   const savedComfy = await db.getSetting('comfy', null);
+  const savedSites = await db.getSetting('sites', null);
 
   if (savedVision) state.settings.vision = { ...state.settings.vision, ...savedVision };
   if (savedNai) state.settings.nai = { ...state.settings.nai, ...savedNai };
   if (savedComfy) state.settings.comfy = { ...state.settings.comfy, ...savedComfy };
+  if (savedSites) state.settings.sites = { ...state.settings.sites, ...savedSites };
   state.activeEngine = savedEngine || 'nai';
 
   state.ocs = await db.listOCs();
@@ -807,6 +1087,7 @@ async function init() {
   renderOCLibrary();
   renderGallery();
   updateEngineUI();
+  updateSiteTabUI();
 }
 
 init().catch((err) => {

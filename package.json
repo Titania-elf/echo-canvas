@@ -1,7 +1,7 @@
 {
   "name": "huisheng-huijing",
-  "version": "1.0.0",
-  "description": "回声绘境 — 移动端 OC 档案与双引擎（NovelAI / ComfyUI）生图工作台",
+  "version": "1.1.0",
+  "description": "回声绘境 — 移动端 OC 档案、Danbooru/P站灵感图站与双引擎（NovelAI / ComfyUI）生图工作台",
   "private": true,
   "scripts": {
     "android:init": "npx cap add android && node scripts/configure-android.mjs && npx cap sync android",

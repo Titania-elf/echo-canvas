@@ -46,7 +46,6 @@ async function runTx(storeName, mode, fn) {
 }
 
 export const db = {
-  // OCs
   async listOCs() {
     const rows = await runTx('ocs', 'readonly', (s) => s.getAll());
     return rows.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -71,7 +70,6 @@ export const db = {
     await runTx('ocs', 'readwrite', (s) => s.delete(id));
   },
 
-  // Gallery
   async listGallery() {
     const rows = await runTx('gallery', 'readonly', (s) => s.getAll());
     return rows.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
@@ -90,7 +88,6 @@ export const db = {
     await runTx('gallery', 'readwrite', (s) => s.delete(id));
   },
 
-  // ComfyUI Workflows
   async listWorkflows() {
     const rows = await runTx('workflows', 'readonly', (s) => s.getAll());
     return rows.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -110,7 +107,6 @@ export const db = {
     await runTx('workflows', 'readwrite', (s) => s.delete(id));
   },
 
-  // Settings
   async getSetting(key, fallback = null) {
     const row = await runTx('settings', 'readonly', (s) => s.get(key));
     return row ? row.value : fallback;
@@ -152,5 +148,12 @@ export const DEFAULT_SETTINGS = {
     height: 1216,
     sampler: 'euler_ancestral',
     scheduler: 'normal',
+  },
+  sites: {
+    danbooruUser: '',
+    danbooruKey: '',
+    pixivCookie: '',
+    pixivMirror: 'i.pixiv.re',
+    pixivApiProxy: '',
   },
 };

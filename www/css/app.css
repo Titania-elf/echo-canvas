@@ -96,7 +96,6 @@ button {
   background: var(--bg);
 }
 
-/* 顶部栏 */
 .app-topbar {
   flex: 0 0 auto;
   padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
@@ -163,7 +162,6 @@ button {
   font-size: 14px;
 }
 
-/* 主内容区 */
 .app-main {
   flex: 1 1 auto;
   padding: 14px 14px 24px;
@@ -178,8 +176,8 @@ button {
   display: flex;
 }
 
-/* 引擎切换条 */
-.engine-bar {
+.engine-bar,
+.site-header-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -224,7 +222,6 @@ button {
   border-color: transparent;
 }
 
-/* 通用卡片 */
 .card {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -276,7 +273,6 @@ button {
   background: var(--accent-soft);
 }
 
-/* OC 横向选择条 */
 .oc-strip {
   display: flex;
   gap: 10px;
@@ -329,6 +325,12 @@ button {
   border-top: 1px dashed var(--line);
 }
 
+.chip-strip {
+  display: flex;
+  gap: 7px;
+  padding-bottom: 2px;
+}
+
 .chip {
   flex: 0 0 auto;
   padding: 5px 11px;
@@ -340,6 +342,11 @@ button {
   border: 1px solid transparent;
 }
 .chip.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+.outfit-strip .chip.active {
   background: var(--oc-soft);
   color: var(--oc);
   border-color: var(--oc-border);
@@ -368,7 +375,6 @@ button {
   height: 16px;
 }
 
-/* 参考图反推区 */
 .ref-picker {
   border-radius: 13px;
   border: 1.5px dashed var(--line);
@@ -433,7 +439,6 @@ button {
   gap: 8px;
 }
 
-/* 表单控件 */
 .field-group {
   display: flex;
   flex-direction: column;
@@ -484,7 +489,6 @@ button {
   flex: 1;
 }
 
-/* 画幅选择 */
 .ratio-row {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -526,7 +530,6 @@ button {
   line-height: 1.45;
 }
 
-/* 按钮体系 */
 .btn-primary {
   background: var(--accent);
   color: #fff;
@@ -543,6 +546,7 @@ button {
   padding: 7px 12px;
   font-size: 12.5px;
   border-radius: 10px;
+  white-space: nowrap;
 }
 .btn-primary.full {
   width: 100%;
@@ -604,7 +608,6 @@ button {
   font-weight: 600;
 }
 
-/* 结果卡 */
 .result-img-wrap {
   border-radius: 12px;
   overflow: hidden;
@@ -631,7 +634,6 @@ button {
   color: var(--ok);
 }
 
-/* OC 档案库 */
 .section-header {
   display: flex;
   align-items: center;
@@ -702,47 +704,66 @@ button {
   color: var(--faint);
 }
 
-/* 图站 Phase 2 卡片 */
-.phase2-card {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  padding: 28px 20px;
-  text-align: center;
-  box-shadow: var(--shadow-card);
-  margin-top: 12px;
+/* 图站专属样式 */
+.site-search-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
-.phase2-logo {
-  width: 68px;
-  height: 68px;
-  border-radius: 18px;
-  margin: 0 auto 14px;
-  border: 1px solid var(--line);
-  background: #f6f7fb;
+.site-subcontrols {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
-.phase2-tag {
-  display: inline-block;
-  padding: 4px 10px;
+.rating-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.rating-pills {
+  display: flex;
+  gap: 6px;
+}
+.mini-pill {
+  padding: 4px 9px;
   border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--surface-soft);
+  color: var(--muted);
+}
+.mini-pill.active {
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 11.5px;
-  font-weight: 700;
-  margin-bottom: 10px;
 }
-.phase2-title {
-  font-size: 17px;
-  font-weight: 700;
-  margin-bottom: 10px;
-}
-.phase2-desc {
-  font-size: 13px;
+.site-status-bar {
+  font-size: 12px;
   color: var(--muted);
-  line-height: 1.6;
-  margin-bottom: 12px;
+  padding: 0 2px;
 }
 
-/* 画册网格 */
+.tag-cloud {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 92px;
+  overflow-y: auto;
+}
+.tag-chip {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.site-detail-foot {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+/* 画册与图站网格 */
 .gallery-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -762,12 +783,13 @@ button {
   height: 100%;
   object-fit: cover;
   display: block;
+  background: var(--surface-soft);
 }
 .art-card-overlay {
   position: absolute;
   inset: auto 0 0 0;
   padding: 22px 8px 8px;
-  background: linear-gradient(transparent, rgba(17, 19, 25, 0.78));
+  background: linear-gradient(transparent, rgba(17, 19, 25, 0.80));
   color: #fff;
   display: flex;
   align-items: center;
@@ -775,7 +797,13 @@ button {
   gap: 4px;
   font-size: 11px;
 }
+.art-card-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .art-engine-tag {
+  flex-shrink: 0;
   padding: 2px 6px;
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.22);
@@ -788,13 +816,13 @@ button {
   background: var(--surface);
   border: 1px dashed var(--line);
   border-radius: 16px;
-  padding: 34px 16px;
+  padding: 30px 16px;
   text-align: center;
   color: var(--muted);
   font-size: 13px;
+  line-height: 1.6;
 }
 
-/* 底部导航 */
 .app-tabbar {
   flex: 0 0 auto;
   display: grid;
@@ -818,7 +846,6 @@ button {
   color: var(--accent);
 }
 
-/* 底部弹窗 */
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -850,6 +877,10 @@ button {
 .modal-head h3 {
   font-size: 15.5px;
   font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-right: 8px;
 }
 .modal-body {
   padding: 14px 16px;
@@ -866,7 +897,6 @@ button {
   gap: 10px;
 }
 
-/* OC 立绘上传行 */
 .portrait-row {
   display: flex;
   align-items: center;
@@ -919,17 +949,19 @@ button {
   font-size: 13px;
 }
 
-/* 设置子标签 */
 .settings-tabs {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
   padding: 10px 16px 0;
 }
+.settings-tabs.four-tabs {
+  grid-template-columns: repeat(4, 1fr);
+}
 .stab {
-  padding: 8px 6px;
+  padding: 8px 4px;
   border-radius: 10px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   background: var(--surface-soft);
   color: var(--muted);
@@ -945,7 +977,6 @@ button {
   display: block;
 }
 
-/* 画册查看器 */
 .viewer-img-box {
   border-radius: 14px;
   overflow: hidden;
@@ -954,7 +985,7 @@ button {
 }
 .viewer-img-box img {
   width: 100%;
-  max-height: 52dvh;
+  max-height: 50dvh;
   object-fit: contain;
   display: block;
 }
@@ -987,7 +1018,6 @@ button {
   grid-template-columns: auto 1fr 1fr;
 }
 
-/* Toast */
 .toast {
   position: fixed;
   left: 50%;
