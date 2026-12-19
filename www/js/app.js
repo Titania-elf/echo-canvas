@@ -1,5 +1,5 @@
 import { db, DEFAULT_SETTINGS } from './db.js';
-import { compressImageFile, saveImageToSystemGallery, isNativeAndroid, shareImageToDiscordWebhook, shareImageViaSystem, formatDiscordPromptBlock } from './native-bridge.js';
+import { compressImageFile, saveImageToSystemGallery, isNativeAndroid, shareImageToDiscordWebhook, shareImageViaSystem, formatDiscordPromptBlock, consumePendingShare, onIncomingShare, readClipboardText, smartHttpJson } from './native-bridge.js';
 import { reversePromptImage, fetchVisionModels, chatWithAI } from './vision.js';
 import { generateWithNAI } from './engine-nai.js';
 import { generateWithComfyUI, syncComfyEnvironment, fetchComfyLoras, fetchComfyLoraFolders, fetchLoraManagerRecipes, normalizeComfyApiWorkflow, normalizeFolderPath } from './engine-comfy.js';
@@ -8,6 +8,10 @@ import {
   fetchPixivArtworks,
   fetchRemoteImageAsDataUrl,
   resolvePixivImageUrl,
+  normalizePinterestBoardInput,
+  fetchPinterestBoardPins,
+  extractPinterestPinUrl,
+  resolvePinterestPinImage,
 } from './sites.js';
 
 const state = {
@@ -56,6 +60,16 @@ const state = {
   siteLoadedOnce: false,
   siteLoading: false,
   viewingSiteItem: null,
+  pinterestBoards: [],
+  activePinterestBoardId: 'all',
+  shareAutoGenerate: false,
+  incomingShareImgDataUrl: '',
+  incomingShareSourceLabel: '',
+  pendingClipPrompt: '',
+  lastSeenClipText: '',
+  lastAppCopiedText: '',
+  echoBridge: { url: '', autoGenerate: true },
+  bridgePolling: false,
   pixivThumbCache: new Map(),
   loraCatalog: [],
   loraFolders: [],
@@ -432,6 +446,15 @@ const PIXIV_SEARCH_SORT_OPTIONS = [
 function getSiteSortContext() {
   const query = $('input-site-query')?.value.trim() || '';
   if (state.activeSite === 'danbooru') return { options: DANBOORU_SORT_OPTIONS, current: state.danbooruSort, kind: 'danbooru' };
+  if (state.activeSite === 'pinterest') {
+    const opts = [
+      { id: 'all', label: state.pinterestBoards.length ? '全部画板' : '未添加画板' },
+      ...state.pinterestBoards.map((b) => ({ id: b.id, label: b.label })),
+    ];
+    const cur = opts.some((o) => o.id === state.activePinterestBoardId) ? state.activePinterestBoardId : 'all';
+    state.activePinterestBoardId = cur;
+    return { options: opts, current: cur, kind: 'pinterest' };
+  }
   if (query) return { options: PIXIV_SEARCH_SORT_OPTIONS, current: state.pixivSearchSort, kind: 'pixiv-search' };
   return { options: PIXIV_RANK_OPTIONS, current: state.pixivRankMode, kind: 'pixiv-rank' };
 }
@@ -452,8 +475,15 @@ function updateSiteTabUI() {
     btn.classList.toggle('active', btn.dataset.site === state.activeSite);
   });
   const isDan = state.activeSite === 'danbooru';
+  const isPin = state.activeSite === 'pinterest';
   const input = $('input-site-query');
-  if (input) input.placeholder = isDan ? '搜标签，如 scenery sunset' : '搜关键词，或直接贴作品 PID / 链接';
+  if (input) {
+    input.placeholder = isDan
+      ? '搜标签，如 scenery sunset'
+      : isPin
+        ? '在已订阅画板中筛选，或直接粘贴画板链接添加'
+        : '搜关键词，或直接贴作品 PID / 链接';
+  }
   const clearBtn = $('btn-site-clear');
   if (clearBtn && input) clearBtn.style.display = input.value.trim() ? 'grid' : 'none';
 
@@ -461,7 +491,10 @@ function updateSiteTabUI() {
   const activeSort = sortCtx.options.find((o) => o.id === sortCtx.current) || sortCtx.options[0];
   if ($('site-sort-label')) $('site-sort-label').textContent = activeSort.label;
 
-  const filterParts = getActiveFilterSummary();
+  if ($('btn-pin-boards')) $('btn-pin-boards').style.display = isPin ? 'inline-flex' : 'none';
+  if ($('btn-site-filter')) $('btn-site-filter').style.display = isPin ? 'none' : 'inline-flex';
+
+  const filterParts = isPin ? [] : getActiveFilterSummary();
   if ($('site-filter-dot')) $('site-filter-dot').style.display = filterParts.length ? 'inline-block' : 'none';
   if ($('site-filter-label')) {
     $('site-filter-label').textContent = filterParts.length
@@ -473,7 +506,18 @@ function updateSiteTabUI() {
   const isCompact = state.siteLayout === 'compact';
   if ($('site-layout-icon-masonry')) $('site-layout-icon-masonry').style.display = isCompact ? 'none' : 'block';
   if ($('site-layout-icon-compact')) $('site-layout-icon-compact').style.display = isCompact ? 'block' : 'none';
-  if ($('pixiv-env-hint')) $('pixiv-env-hint').style.display = !isDan && !isNativeAndroid() && !state.settings.sites?.pixivApiProxy ? 'block' : 'none';
+  const envHint = $('pixiv-env-hint');
+  if (envHint) {
+    if (isPin && !isNativeAndroid()) {
+      envHint.textContent = 'Pinterest 公开画板在浏览器网页预览受跨域限制，在安卓 APP 内可直接原生加载瀑布流。';
+      envHint.style.display = 'block';
+    } else if (!isDan && !isPin && !isNativeAndroid() && !state.settings.sites?.pixivApiProxy) {
+      envHint.textContent = 'P站接口在浏览器网页端受跨域限制，在安卓 APP 内可直接原生浏览榜单与原图。';
+      envHint.style.display = 'block';
+    } else {
+      envHint.style.display = 'none';
+    }
+  }
 }
 
 function renderSiteSortMenu() {
@@ -487,6 +531,7 @@ function renderSiteSortMenu() {
     btn.addEventListener('click', () => {
       const val = btn.dataset.sortId;
       if (ctx.kind === 'danbooru') state.danbooruSort = val;
+      else if (ctx.kind === 'pinterest') state.activePinterestBoardId = val;
       else if (ctx.kind === 'pixiv-search') state.pixivSearchSort = val;
       else state.pixivRankMode = val;
       menu.style.display = 'none';
@@ -535,16 +580,43 @@ async function loadSitePosts(reset = true) {
   updateSiteTabUI();
   renderWorkshopSelectors();
   renderWorkshopMessages();
+  let query = $('input-site-query').value.trim();
+  const siteTitle = state.activeSite === 'danbooru' ? 'Danbooru' : state.activeSite === 'pinterest' ? 'Pinterest' : 'Pixiv';
+
+  if (state.activeSite === 'pinterest' && query && (query.includes('pinterest.') || query.includes('/'))) {
+    const parsedBoard = normalizePinterestBoardInput(query);
+    if (parsedBoard) {
+      await addPinterestBoard(query, '');
+      $('input-site-query').value = '';
+      query = '';
+      state.activePinterestBoardId = parsedBoard.id;
+      updateSiteTabUI();
+    }
+  }
+
+  if (state.activeSite === 'pinterest' && !state.pinterestBoards.length) {
+    state.siteItems = [];
+    $('site-status-bar').style.display = 'none';
+    $('btn-site-more').style.display = 'none';
+    $('site-results-grid').innerHTML = `
+      <div class="pin-empty-box">
+        <div>还没有订阅任何 Pinterest 公开画板</div>
+        <div class="hint-text">添加公开画板链接即可在这里刷瀑布流；平时在官方 Pinterest 看到喜欢的图，也可以直接点「分享」→「回声绘境」送进反推。</div>
+        <button class="btn-primary sm" id="btn-empty-add-pin" type="button">+ 添加公开画板</button>
+      </div>`;
+    $('btn-empty-add-pin')?.addEventListener('click', () => openPinterestBoardsModal());
+    state.siteLoading = false;
+    return;
+  }
+
   if (reset) {
     state.sitePage = 1;
     state.siteItems = [];
-    $('site-results-grid').innerHTML = `<div class="empty-state">正在连接 ${state.activeSite === 'danbooru' ? 'Danbooru' : 'Pixiv'} 拉取图集...</div>`;
+    $('site-results-grid').innerHTML = `<div class="empty-state">正在连接 ${siteTitle} 拉取图集...</div>`;
     $('btn-site-more').style.display = 'none';
   } else {
     $('btn-site-more').textContent = '加载中...';
   }
-
-  const query = $('input-site-query').value.trim();
 
   try {
     let items = [];
@@ -559,6 +631,12 @@ async function loadSitePosts(reset = true) {
         page: state.sitePage,
         limit: 24,
         sitesConfig: state.settings.sites,
+      });
+    } else if (state.activeSite === 'pinterest') {
+      items = await fetchPinterestBoardPins({
+        boards: state.pinterestBoards,
+        activeBoardId: state.activePinterestBoardId,
+        query,
       });
     } else {
       items = await fetchPixivArtworks({
@@ -580,9 +658,9 @@ async function loadSitePosts(reset = true) {
 
     const bar = $('site-status-bar');
     bar.style.display = 'block';
-    const filterParts = getActiveFilterSummary();
-    bar.textContent = `${state.activeSite === 'danbooru' ? 'Danbooru' : 'Pixiv'} · ${state.siteItems.length} 幅作品${filterParts.length ? ` · ${filterParts.join(' / ')}` : ''}`;
-    $('btn-site-more').style.display = items.length >= 8 ? 'block' : 'none';
+    const filterParts = state.activeSite === 'pinterest' ? [] : getActiveFilterSummary();
+    bar.textContent = `${siteTitle} · ${state.siteItems.length} 幅作品${filterParts.length ? ` · ${filterParts.join(' / ')}` : ''}`;
+    $('btn-site-more').style.display = state.activeSite !== 'pinterest' && items.length >= 8 ? 'block' : 'none';
     $('btn-site-more').textContent = '加载下一页';
   } catch (err) {
     if (reset) {
@@ -683,13 +761,17 @@ function renderSiteResults() {
 async function openSiteDetailModal(item) {
   state.viewingSiteItem = item;
   $('site-detail-title').textContent = item.title || '图站作品详情';
-  $('site-detail-img').src = item.source === 'pixiv'
+  const detailImgEl = $('site-detail-img');
+  detailImgEl.onerror = item.source === 'pinterest' && item.fallbackUrl
+    ? () => { detailImgEl.onerror = null; detailImgEl.src = item.fallbackUrl; }
+    : null;
+  detailImgEl.src = item.source === 'pixiv'
     ? (state.pixivThumbCache.get(item.thumbUrl) || resolvePixivImageUrl(item.fullUrl, state.settings.sites))
     : item.fullUrl;
 
   $('site-detail-meta').innerHTML = [
-    `<span class="meta-tag">${item.source === 'pixiv' ? 'Pixiv (P站)' : 'Danbooru'}</span>`,
-    `<span class="meta-tag">画师：${escapeHtml(item.artist)}</span>`,
+    `<span class="meta-tag">${item.source === 'pixiv' ? 'Pixiv (P站)' : item.source === 'pinterest' ? 'Pinterest' : 'Danbooru'}</span>`,
+    `<span class="meta-tag">${item.source === 'pinterest' ? '画板' : '画师'}：${escapeHtml(item.artist)}</span>`,
     item.width && item.height ? `<span class="meta-tag">${item.width}×${item.height}</span>` : '',
     `<span class="meta-tag">ID: ${escapeHtml(item.id)}</span>`,
   ].join('');
@@ -728,7 +810,7 @@ async function handleSiteSendToVision() {
 
     setStudioReferenceImage(
       dataUrl,
-      `已从 ${item.source === 'pixiv' ? 'Pixiv' : 'Danbooru'} 载入「${item.title}」，点击「开始反推」即可提取场景构图`
+      `已从 ${item.source === 'pixiv' ? 'Pixiv' : item.source === 'pinterest' ? 'Pinterest' : 'Danbooru'} 载入「${item.title}」，点击「开始反推」即可提取场景构图`
     );
     $('modal-site-detail').style.display = 'none';
     switchTab('studio');
@@ -806,6 +888,7 @@ async function persistSettings() {
 async function persistPromptSkills() {
   await db.setSetting('prompt_skills', state.promptSkills).catch(() => {});
   await db.setSetting('default_vision_skill_id', state.defaultVisionSkillId || '').catch(() => {});
+  syncToEchoBridge({ silent: true });
 }
 
 function renderWorkshopSelectors() {
@@ -869,7 +952,8 @@ function renderWorkshopMessages() {
       const m = state.workshopMessages[Number(btn.dataset.wsCopy)];
       if (!m) return;
       const clean = extractPromptFromReply(m.text);
-      navigator.clipboard?.writeText(clean).then(() => showToast('已复制提示词')).catch(() => {
+      state.lastAppCopiedText = clean;
+        navigator.clipboard?.writeText(clean).then(() => showToast('已复制提示词')).catch(() => {
         const ta = document.createElement('textarea');
         ta.value = clean;
         ta.style.position = 'fixed';
@@ -2139,7 +2223,8 @@ function bindEvents() {
     }
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(clean);
+        state.lastAppCopiedText = clean;
+      await navigator.clipboard.writeText(clean);
       } else {
         throw new Error('fallback');
       }
@@ -2684,6 +2769,11 @@ function bindEvents() {
     await db.setSetting('nai', state.settings.nai);
     await db.setSetting('comfy', state.settings.comfy);
     await db.setSetting('sites', state.settings.sites);
+    if (input-bridge-url) {
+      state.echoBridge = { url: input-bridge-url.value.trim(), autoGenerate: Boolean(chk-bridge-autogen?.checked ?? true) };
+      await db.setSetting('echo_bridge', state.echoBridge);
+      if (state.echoBridge.url) syncToEchoBridge({ silent: true });
+    }
     updateEngineUI();
     $('modal-settings').style.display = 'none';
     showToast('设置已保存到手机本地');
@@ -2733,6 +2823,421 @@ function bindEvents() {
   });
 }
 
+/* ==================== 外部直达（系统分享 / 选中 / 剪贴板）与 Pinterest 画板管理 ==================== */
+async function persistPinterestBoards() {
+  await db.setSetting('pinterest_boards', state.pinterestBoards).catch(() => {});
+}
+
+function renderPinterestBoardsModal() {
+  const listEl = $('pin-board-list');
+  if (!listEl) return;
+  if (!state.pinterestBoards.length) {
+    listEl.innerHTML = '<div class="hint-text" style="padding:8px 0;">暂无已订阅画板，在上方粘贴公开画板链接即可添加。</div>';
+    return;
+  }
+  listEl.innerHTML = state.pinterestBoards.map((b) => `
+    <div class="pin-board-item">
+      <div class="pin-board-info">
+        <div class="pin-board-name">${escapeHtml(b.label)}</div>
+        <div class="pin-board-sub">${escapeHtml(b.board ? `${b.user}/${b.board}` : `@${b.user}`)}</div>
+      </div>
+      <button class="btn-soft xs" data-del-pin-board="${escapeHtml(b.id)}" type="button">移除</button>
+    </div>
+  `).join('');
+  listEl.querySelectorAll('[data-del-pin-board]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.delPinBoard;
+      state.pinterestBoards = state.pinterestBoards.filter((b) => b.id !== id);
+      if (state.activePinterestBoardId === id) state.activePinterestBoardId = 'all';
+      await persistPinterestBoards();
+      renderPinterestBoardsModal();
+      updateSiteTabUI();
+      if (state.activeSite === 'pinterest') loadSitePosts(true);
+    });
+  });
+}
+
+function openPinterestBoardsModal() {
+  renderPinterestBoardsModal();
+  $('modal-pin-boards').style.display = 'flex';
+}
+
+async function addPinterestBoard(rawInput, customName = '') {
+  const parsed = normalizePinterestBoardInput(rawInput, customName);
+  if (!parsed) {
+    showToast('请输入有效的 Pinterest 公开画板链接或 用户名/画板名', 3200);
+    return false;
+  }
+  const exists = state.pinterestBoards.find((b) => b.id === parsed.id);
+  if (exists) {
+    if (customName.trim()) exists.label = customName.trim();
+  } else {
+    state.pinterestBoards.unshift(parsed);
+  }
+  await persistPinterestBoards();
+  renderPinterestBoardsModal();
+  updateSiteTabUI();
+  showToast(`已添加画板「${parsed.label}」`);
+  return true;
+}
+
+function applyPromptToStudio(promptText, { autoGenerate = false, toastMsg = '' } = {}) {
+  const clean = extractPromptFromReply(promptText);
+  if (!clean) {
+    showToast('没有检测到有效的提示词内容');
+    return;
+  }
+  const input = $('input-scene-tags');
+  if (input) input.value = clean;
+  updatePromptPreview();
+  switchTab('studio');
+  if (toastMsg) showToast(toastMsg);
+  if (autoGenerate) {
+    if (state.isGenerating) {
+      showToast('已填入提示词，当前有生图任务进行中，完成后点「绘制」即可', 3000);
+    } else {
+      handleGenerate();
+    }
+  }
+}
+
+function openIncomingShareTextModal(cleanText) {
+  $('incoming-share-title').textContent = '收到来自外部的提示词';
+  $('incoming-share-text-view').style.display = 'block';
+  $('incoming-share-img-view').style.display = 'none';
+  $('incoming-share-foot-text').style.display = 'flex';
+  $('incoming-share-foot-img').style.display = 'none';
+  $('incoming-share-textarea').value = cleanText;
+  if ($('chk-share-autogen')) $('chk-share-autogen').checked = Boolean(state.shareAutoGenerate);
+  $('modal-incoming-share').style.display = 'flex';
+}
+
+function openIncomingShareImageModal(dataUrl, sourceLabel = '外部图片') {
+  state.incomingShareImgDataUrl = dataUrl;
+  state.incomingShareSourceLabel = sourceLabel;
+  $('incoming-share-title').textContent = `收到来自${sourceLabel}的图片`;
+  $('incoming-share-text-view').style.display = 'none';
+  $('incoming-share-img-view').style.display = 'block';
+  $('incoming-share-foot-text').style.display = 'none';
+  $('incoming-share-foot-img').style.display = 'flex';
+  $('incoming-share-img').src = dataUrl;
+  $('incoming-share-img-hint').textContent = '可直接反推提示词，或先载入为绘境参考图';
+  $('modal-incoming-share').style.display = 'flex';
+}
+
+async function handleIncomingSharePayload(payload) {
+  if (!payload || !payload.type) return;
+  if (payload.type === 'image' && payload.dataUrl) {
+    openIncomingShareImageModal(payload.dataUrl, '外部应用');
+    return;
+  }
+  if (payload.type === 'text' && payload.text) {
+    const raw = String(payload.text).trim();
+    const pinUrl = extractPinterestPinUrl(raw);
+    if (pinUrl) {
+      showToast('正在解析 Pinterest 图片...', 3000);
+      try {
+        const res = await resolvePinterestPinImage(pinUrl);
+        openIncomingShareImageModal(res.dataUrl, ' Pinterest ');
+      } catch (err) {
+        showToast(`解析 Pinterest 图片失败：${err.message || '请稍后重试'}`, 3800);
+      }
+      return;
+    }
+
+    const clean = extractPromptFromReply(raw);
+    if (!clean) return;
+    if (state.shareAutoGenerate) {
+      applyPromptToStudio(clean, { autoGenerate: true, toastMsg: '已收到提示词并开始绘制' });
+    } else {
+      openIncomingShareTextModal(clean);
+    }
+  }
+}
+
+function hideClipboardPromptBar() {
+  const bar = $('clipboard-prompt-bar');
+  if (bar) bar.style.display = 'none';
+  state.pendingClipPrompt = '';
+}
+
+let clipCheckTimer = null;
+function scheduleClipboardCheck() {
+  clearTimeout(clipCheckTimer);
+  clipCheckTimer = setTimeout(async () => {
+    const modalOpen = $('modal-incoming-share')?.style.display === 'flex';
+    if (modalOpen) return;
+    const raw = (await readClipboardText()).trim();
+    if (!raw || raw.length < 12) return;
+    if (raw === state.lastSeenClipText || raw === state.lastAppCopiedText) return;
+
+    const clean = extractPromptFromReply(raw);
+    if (!clean || clean.length < 10) return;
+    if (clean === state.lastAppCopiedText || clean === ($('input-scene-tags')?.value || '').trim()) {
+      state.lastSeenClipText = raw;
+      return;
+    }
+    if (/^https?:\/\/\S+$/i.test(clean)) return;
+
+    state.lastSeenClipText = raw;
+    state.pendingClipPrompt = clean;
+    const previewEl = $('clip-prompt-preview');
+    if (previewEl) previewEl.textContent = clean.replace(/\s+/g, ' ');
+    const bar = $('clipboard-prompt-bar');
+    if (bar) bar.style.display = 'flex';
+  }, 450);
+}
+
+function bindQuickShareAndPinterestEvents() {
+  $('btn-pin-boards')?.addEventListener('click', () => openPinterestBoardsModal());
+  $('btn-add-pin-board')?.addEventListener('click', async () => {
+    const urlInput = $('input-pin-board-url');
+    const nameInput = $('input-pin-board-name');
+    const ok = await addPinterestBoard(urlInput?.value || '', nameInput?.value || '');
+    if (ok) {
+      if (urlInput) urlInput.value = '';
+      if (nameInput) nameInput.value = '';
+      if (state.activeSite === 'pinterest') loadSitePosts(true);
+    }
+  });
+
+  $('chk-share-autogen')?.addEventListener('change', async (e) => {
+    state.shareAutoGenerate = Boolean(e.target.checked);
+    await db.setSetting('share_auto_generate', state.shareAutoGenerate).catch(() => {});
+  });
+
+  $('btn-share-fill-only')?.addEventListener('click', () => {
+    const text = $('incoming-share-textarea')?.value || '';
+    $('modal-incoming-share').style.display = 'none';
+    applyPromptToStudio(text, { autoGenerate: false, toastMsg: '已填入绘境提示词' });
+  });
+
+  $('btn-share-fill-gen')?.addEventListener('click', () => {
+    const text = $('incoming-share-textarea')?.value || '';
+    $('modal-incoming-share').style.display = 'none';
+    applyPromptToStudio(text, { autoGenerate: true, toastMsg: '已填入提示词并开始绘制' });
+  });
+
+  $('btn-share-as-ref')?.addEventListener('click', () => {
+    if (!state.incomingShareImgDataUrl) return;
+    setStudioReferenceImage(state.incomingShareImgDataUrl, `已从${state.incomingShareSourceLabel}载入参考图`);
+    $('modal-incoming-share').style.display = 'none';
+    switchTab('studio');
+    showToast('已设为参考图');
+  });
+
+  $('btn-share-reverse')?.addEventListener('click', () => {
+    if (!state.incomingShareImgDataUrl) return;
+    setStudioReferenceImage(state.incomingShareImgDataUrl, `已从${state.incomingShareSourceLabel}载入图片，正在反推提示词...`);
+    $('modal-incoming-share').style.display = 'none';
+    switchTab('studio');
+    handleRunVision();
+  });
+
+  $('btn-clip-fill')?.addEventListener('click', () => {
+    const text = state.pendingClipPrompt;
+    hideClipboardPromptBar();
+    applyPromptToStudio(text, { autoGenerate: false, toastMsg: '已填入绘境提示词' });
+  });
+
+  $('btn-clip-gen')?.addEventListener('click', () => {
+    const text = state.pendingClipPrompt;
+    hideClipboardPromptBar();
+    applyPromptToStudio(text, { autoGenerate: true, toastMsg: '已填入提示词并开始绘制' });
+  });
+
+  $('btn-clip-dismiss')?.addEventListener('click', () => hideClipboardPromptBar());
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') scheduleClipboardCheck();
+  });
+  window.addEventListener('focus', () => scheduleClipboardCheck());
+}
+
+/* ==================== 回声之桥（Echo Bridge MCP）双向联动 ==================== */
+const BRIDGE_HEADERS = { 'ngrok-skip-browser-warning': '1' };
+
+function resolveBridgeCanvasBase(rawUrl) {
+  const s = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (!s || !/^https?:\/\//i.test(s)) return '';
+  if (/\/canvas(?:\/[^/?#]+)?$/i.test(s)) return s;
+  if (/\/mcp(\/[^/?#]+)?$/i.test(s)) return s.replace(/\/mcp(\/[^/?#]+)?$/i, '/canvas$1');
+  return `${s}/canvas`;
+}
+
+function setBridgeStatusText(msg) {
+  const el = $('bridge-status-text');
+  if (el) el.textContent = msg;
+}
+
+async function syncToEchoBridge({ silent = false } = {}) {
+  const base = resolveBridgeCanvasBase(state.echoBridge?.url);
+  if (!base) {
+    if (!silent) showToast('请先粘贴有效的回声之桥链接');
+    setBridgeStatusText('未连接');
+    return false;
+  }
+  const payload = {
+    ocs: state.ocs.map((o) => ({
+      id: o.id,
+      name: o.name,
+      subtitle: o.subtitle || '',
+      corePrompt: o.corePrompt || '',
+      outfits: (o.outfits || []).map((f) => ({ id: f.id, name: f.name, prompt: f.prompt || '' })),
+    })),
+    skills: state.promptSkills.map((s) => ({
+      id: s.id,
+      name: s.name,
+      content: s.content || '',
+      isDefaultVision: s.id === state.defaultVisionSkillId,
+    })),
+  };
+  try {
+    const res = await smartHttpJson({
+      url: `${base}/sync`,
+      method: 'POST',
+      headers: BRIDGE_HEADERS,
+      body: payload,
+      timeoutMs: 12000,
+    });
+    const t = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    setBridgeStatusText(`已连接 · 已同步 ${res.ocsCount ?? payload.ocs.length} 个 OC、${res.skillsCount ?? payload.skills.length} 个技能（${t}）`);
+    if (!silent) showToast(`已连上回声之桥并同步 ${payload.ocs.length} 个 OC、${payload.skills.length} 个技能`);
+    return true;
+  } catch (err) {
+    setBridgeStatusText(`连接失败：${err.message || '请确认回声之桥正在运行'}`);
+    if (!silent) showToast(`连接回声之桥失败：${err.message || '请检查链接和网络'}`, 3600);
+    return false;
+  }
+}
+
+function applyBridgeJobToStudio(job) {
+  if (!job || !job.positivePrompt) return;
+
+  if (job.ocName) {
+    const targetName = String(job.ocName).trim().toLowerCase();
+    if (['无', 'none', '自由创作', 'free'].includes(targetName)) {
+      state.selectedOcId = null;
+      state.selectedOutfitId = null;
+      renderStudioOCs();
+    } else {
+      const oc = state.ocs.find((o) => o.name.trim().toLowerCase() === targetName)
+        || state.ocs.find((o) => o.name.trim().toLowerCase().includes(targetName));
+      if (oc) {
+        state.selectedOcId = oc.id;
+        if (job.outfitName && Array.isArray(oc.outfits) && oc.outfits.length) {
+          const on = String(job.outfitName).trim().toLowerCase();
+          const matchedOutfit = oc.outfits.find((f) => f.name.trim().toLowerCase() === on)
+            || oc.outfits.find((f) => f.name.trim().toLowerCase().includes(on));
+          state.selectedOutfitId = matchedOutfit ? matchedOutfit.id : (oc.outfits[0]?.id || null);
+        } else {
+          state.selectedOutfitId = oc.outfits?.[0]?.id || null;
+        }
+        renderStudioOCs();
+      }
+    }
+  }
+
+  if (job.ratio) {
+    const r = String(job.ratio).trim().toLowerCase();
+    const dimMatch = r.match(/^(\d{3,4})\s*[x×*]\s*(\d{3,4})$/);
+    if (dimMatch) {
+      setCanvasSize(Number(dimMatch[1]), Number(dimMatch[2]));
+    } else if (r === 'portrait' || r === '竖图') {
+      setCanvasSize(832, 1216);
+    } else if (r === 'landscape' || r === '横图') {
+      setCanvasSize(1216, 832);
+    } else if (r === 'square' || r === '方图') {
+      setCanvasSize(1024, 1024);
+    }
+  }
+
+  if (job.negativePrompt) {
+    state.customNegativePrompt = job.negativePrompt;
+    if ($('pm-neg-input')) $('pm-neg-input').value = job.negativePrompt;
+  }
+
+  const willAutoGen = Boolean(job.autoGenerate) && (state.echoBridge?.autoGenerate !== false);
+  const noteSuffix = job.note ? `：${job.note}` : '';
+  applyPromptToStudio(job.positivePrompt, {
+    autoGenerate: willAutoGen,
+    toastMsg: willAutoGen ? `收到网页 AI 推送${noteSuffix}，已开始绘制` : `已收到网页 AI 提示词${noteSuffix}`,
+  });
+}
+
+async function pollEchoBridge() {
+  if (state.bridgePolling || document.visibilityState !== 'visible') return;
+  const base = resolveBridgeCanvasBase(state.echoBridge?.url);
+  if (!base) return;
+  state.bridgePolling = true;
+  try {
+    const res = await smartHttpJson({
+      url: `${base}/poll`,
+      method: 'GET',
+      headers: BRIDGE_HEADERS,
+      timeoutMs: 8000,
+    });
+    const jobs = Array.isArray(res?.jobs) ? res.jobs : [];
+    if (jobs.length > 0) {
+      const latest = jobs[jobs.length - 1];
+      const willAutoGen = Boolean(latest.autoGenerate) && (state.echoBridge?.autoGenerate !== false);
+      await smartHttpJson({
+        url: `${base}/ack`,
+        method: 'POST',
+        headers: BRIDGE_HEADERS,
+        body: { ids: jobs.map((j) => j.id), status: willAutoGen ? 'started' : 'filled', detail: latest.note || '' },
+        timeoutMs: 8000,
+      }).catch(() => {});
+      applyBridgeJobToStudio(latest);
+    }
+  } catch {
+    // silent background poll
+  } finally {
+    state.bridgePolling = false;
+  }
+}
+
+let bridgePollTimer = null;
+function startEchoBridgePolling() {
+  clearInterval(bridgePollTimer);
+  bridgePollTimer = setInterval(() => {
+    if (state.echoBridge?.url && document.visibilityState === 'visible') {
+      pollEchoBridge();
+    }
+  }, 5000);
+}
+
+function bindEchoBridgeEvents() {
+  $('btn-bridge-sync-now')?.addEventListener('click', async () => {
+    const url = ($('input-bridge-url')?.value || '').trim();
+    const autoGenerate = Boolean($('chk-bridge-autogen')?.checked ?? true);
+    state.echoBridge = { url, autoGenerate };
+    await db.setSetting('echo_bridge', state.echoBridge);
+    const ok = await syncToEchoBridge({ silent: false });
+    if (ok) pollEchoBridge();
+  });
+
+  $('btn-bridge-disconnect')?.addEventListener('click', async () => {
+    state.echoBridge = { url: '', autoGenerate: Boolean($('chk-bridge-autogen')?.checked ?? true) };
+    if ($('input-bridge-url')) $('input-bridge-url').value = '';
+    await db.setSetting('echo_bridge', state.echoBridge);
+    setBridgeStatusText('已断开回声之桥连接');
+    showToast('已断开回声之桥');
+  });
+
+  $('chk-bridge-autogen')?.addEventListener('change', async (e) => {
+    state.echoBridge = { ...(state.echoBridge || { url: '' }), autoGenerate: Boolean(e.target.checked) };
+    await db.setSetting('echo_bridge', state.echoBridge);
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.echoBridge?.url) pollEchoBridge();
+  });
+  window.addEventListener('focus', () => {
+    if (state.echoBridge?.url) pollEchoBridge();
+  });
+}
+
 async function init() {
   const savedTheme = await db.getSetting('theme', 'light');
   const savedEngine = await db.getSetting('activeEngine', 'nai');
@@ -2744,6 +3249,9 @@ async function init() {
   const savedDiscord = await db.getSetting('discord', null);
   const savedSkills = await db.getSetting('prompt_skills', []);
   const savedDefVisionSkill = await db.getSetting('default_vision_skill_id', '');
+  const savedPinBoards = await db.getSetting('pinterest_boards', []);
+  const savedShareAutoGen = await db.getSetting('share_auto_generate', false);
+  const savedBridge = await db.getSetting('echo_bridge', null);
 
   if (savedVision) state.settings.vision = { ...state.settings.vision, ...savedVision };
   if (savedNai) state.settings.nai = { ...state.settings.nai, ...savedNai };
@@ -2752,6 +3260,9 @@ async function init() {
   if (savedDiscord) state.settings.discord = { ...state.settings.discord, ...savedDiscord };
   state.promptSkills = Array.isArray(savedSkills) ? savedSkills : [];
   state.defaultVisionSkillId = savedDefVisionSkill || '';
+  state.pinterestBoards = Array.isArray(savedPinBoards) ? savedPinBoards : [];
+  state.shareAutoGenerate = Boolean(savedShareAutoGen);
+  if (savedBridge && typeof savedBridge === 'object') state.echoBridge = { url: savedBridge.url || '', autoGenerate: savedBridge.autoGenerate !== false };
   state.activeEngine = savedEngine || 'nai';
 
   state.ocs = await db.listOCs();
@@ -2775,6 +3286,13 @@ async function init() {
   updateSiteTabUI();
   renderWorkshopSelectors();
   renderWorkshopMessages();
+  bindQuickShareAndPinterestEvents();
+  bindEchoBridgeEvents();
+  startEchoBridgePolling();
+  if (state.echoBridge?.url) { syncToEchoBridge({ silent: true }).then((ok) => { if (ok) pollEchoBridge(); }); }
+  onIncomingShare((payload) => handleIncomingSharePayload(payload));
+  const pendingShare = await consumePendingShare();
+  if (pendingShare) handleIncomingSharePayload(pendingShare);
 }
 
 init().catch((err) => {

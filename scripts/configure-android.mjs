@@ -25,11 +25,11 @@ if (!fs.existsSync(androidMain)) {
   process.exit(1);
 }
 
-// 1. Copy pre-generated 琉璃绘境 adaptive icons & splash
+// 1. Copy pre-generated adaptive icons & splash
 copyDirRecursive(resSrc, resDst);
-console.log('[OK] 已写入「琉璃绘境」桌面图标与启动图资源');
+console.log('[OK] 已写入桌面图标与启动图资源');
 
-// 2. Patch AndroidManifest.xml for LAN ComfyUI cleartext HTTP + permissions
+// 2. Patch AndroidManifest.xml for LAN ComfyUI cleartext HTTP, permissions, and Share / Process-Text intents
 const manifestPath = path.join(androidMain, 'AndroidManifest.xml');
 let manifest = fs.readFileSync(manifestPath, 'utf8');
 if (!manifest.includes('android:usesCleartextTraffic')) {
@@ -44,8 +44,28 @@ if (!manifest.includes('android.permission.ACCESS_NETWORK_STATE')) {
     '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />'
   );
 }
+if (!manifest.includes('android.intent.action.SEND')) {
+  const shareFilters = `
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter android:label="送到绘境">
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>`;
+  manifest = manifest.replace('</activity>', shareFilters);
+}
 fs.writeFileSync(manifestPath, manifest, 'utf8');
-console.log('[OK] 已开启局域网 ComfyUI 明文通信支持');
+console.log('[OK] 已开启局域网明文通信与系统分享/选中直达支持');
 
 // 3. Ensure strings.xml uses Chinese app name 回声绘境
 const stringsPath = path.join(resDst, 'values', 'strings.xml');
@@ -69,6 +89,7 @@ fs.copyFileSync(
 const mainActivityPath = path.join(javaPkgDir, 'MainActivity.java');
 const mainActivityCode = `package com.huisheng.huijing;
 
+import android.content.Intent;
 import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;
 
@@ -77,8 +98,16 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(GallerySaverPlugin.class);
         super.onCreate(savedInstanceState);
+        GallerySaverPlugin.handleIncomingIntent(this, getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        GallerySaverPlugin.handleIncomingIntent(this, intent);
     }
 }
 `;
 fs.writeFileSync(mainActivityPath, mainActivityCode, 'utf8');
-console.log('[OK] 已注册原生系统相册保存插件 GallerySaverPlugin');
+console.log('[OK] 已注册原生相册、分享接收与选中直达插件 GallerySaverPlugin');

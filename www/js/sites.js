@@ -1,4 +1,4 @@
-import { smartHttpJson, smartHttpBinary, bytesToDataUrl, isNativeAndroid } from './native-bridge.js';
+import { smartHttpJson, smartHttpBinary, smartHttpText, bytesToDataUrl, isNativeAndroid } from './native-bridge.js';
 
 const PIXIV_HEADERS = {
   Referer: 'https://www.pixiv.net/',
@@ -121,8 +121,19 @@ export function resolvePixivImageUrl(pximgUrl, sitesConfig = {}) {
 export async function fetchRemoteImageAsDataUrl(url, source = 'danbooru', sitesConfig = {}) {
   const headers = source === 'pixiv' ? { ...PIXIV_HEADERS } : {};
   const targetUrl = source === 'pixiv' && !isNativeAndroid() ? resolvePixivImageUrl(url, sitesConfig) : url;
-  const bytes = await smartHttpBinary({ url: targetUrl, method: 'GET', headers, timeoutMs: 30000 });
-  const lower = targetUrl.toLowerCase();
+  let bytes;
+  let finalUrl = targetUrl;
+  try {
+    bytes = await smartHttpBinary({ url: targetUrl, method: 'GET', headers, timeoutMs: 30000 });
+  } catch (err) {
+    if (source === 'pinterest' && targetUrl.includes('/originals/')) {
+      finalUrl = targetUrl.replace('/originals/', '/736x/');
+      bytes = await smartHttpBinary({ url: finalUrl, method: 'GET', headers, timeoutMs: 30000 });
+    } else {
+      throw err;
+    }
+  }
+  const lower = finalUrl.toLowerCase();
   const mime = lower.endsWith('.jpg') || lower.endsWith('.jpeg') ? 'image/jpeg' : lower.endsWith('.webp') ? 'image/webp' : 'image/png';
   return bytesToDataUrl(bytes, mime);
 }
@@ -263,4 +274,160 @@ export async function fetchPixivArtworks({
         pageUrl: `https://www.pixiv.net/artworks/${item.illust_id}`,
       };
     });
+}
+
+
+/* ==================== Pinterest 公开画板与单图链接解析 ==================== */
+const PINTEREST_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+  'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+};
+
+export function normalizePinterestBoardInput(raw, customName = '') {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+
+  let user = '';
+  let board = '';
+  const urlMatch = s.match(/https?:\/\/(?:[a-z0-9-]+\.)?pinterest\.[a-z.]+\/([^/?#\s]+)(?:\/([^/?#\s]+))?/i);
+  if (urlMatch) {
+    user = decodeURIComponent(urlMatch[1] || '').replace(/^@/, '');
+    board = decodeURIComponent(urlMatch[2] || '').replace(/\.rss$/i, '');
+    if (['pin', 'search', 'ideas', 'today', 'explore', '_'].includes(user.toLowerCase())) return null;
+    if (board && ['_saved', '_created', 'pins', 'boards', 'feed'].includes(board.toLowerCase())) board = '';
+  } else {
+    const cleaned = s.replace(/^@/, '').replace(/\.rss$/i, '').replace(/^\/+|\/+$/g, '');
+    const parts = cleaned.split('/').filter(Boolean);
+    if (!parts.length || parts.length > 2) return null;
+    if (!/^[a-zA-Z0-9_.-]+$/.test(parts[0])) return null;
+    user = parts[0];
+    board = parts[1] || '';
+  }
+
+  if (!user) return null;
+  const slug = board ? `${user}/${board}` : user;
+  const rssUrl = board
+    ? `https://www.pinterest.com/${encodeURIComponent(user)}/${encodeURIComponent(board)}.rss`
+    : `https://www.pinterest.com/${encodeURIComponent(user)}/feed.rss`;
+  const pageUrl = board
+    ? `https://www.pinterest.com/${encodeURIComponent(user)}/${encodeURIComponent(board)}/`
+    : `https://www.pinterest.com/${encodeURIComponent(user)}/`;
+  const defaultLabel = board ? `${user} / ${board.replaceAll('-', ' ')}` : `@${user}`;
+
+  return {
+    id: `pinb_${slug.toLowerCase()}`,
+    label: (customName || '').trim() || defaultLabel,
+    user,
+    board,
+    rssUrl,
+    pageUrl,
+  };
+}
+
+function upgradePinterestImageUrl(url, size = '736x') {
+  if (!url) return '';
+  return String(url).replace(/\/(?:236x|474x|564x|736x|originals)\//, `/${size}/`);
+}
+
+function parsePinterestRssXml(xmlText, boardInfo) {
+  const items = [];
+  const doc = new DOMParser().parseFromString(String(xmlText || ''), 'text/xml');
+  const nodes = Array.from(doc.querySelectorAll('item'));
+
+  for (const node of nodes) {
+    const title = (node.querySelector('title')?.textContent || '').trim();
+    const link = (node.querySelector('link')?.textContent || '').trim();
+    const guid = (node.querySelector('guid')?.textContent || link).trim();
+    const desc = (node.querySelector('description')?.textContent || '').trim();
+    const imgMatch = desc.match(/src=["']([^"']*pinimg\.com[^"']+)["']/i);
+    if (!imgMatch || !imgMatch[1]) continue;
+
+    const rawImg = imgMatch[1].replace(/&amp;/g, '&');
+    const pinIdMatch = (link || guid).match(/\/pin\/(\d+)/);
+    const id = pinIdMatch ? pinIdMatch[1] : `p_${Math.abs(rawImg.split('').reduce((a, c) => ((a << 5) - a + c.charCodeAt(0)) | 0, 0))}`;
+    const plainDesc = desc.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+
+    items.push({
+      source: 'pinterest',
+      id: String(id),
+      title: title || plainDesc.slice(0, 48) || `Pinterest #${id}`,
+      artist: boardInfo.label,
+      boardId: boardInfo.id,
+      boardLabel: boardInfo.label,
+      width: 0,
+      height: 0,
+      score: 0,
+      favCount: 0,
+      pageCount: 1,
+      thumbUrl: upgradePinterestImageUrl(rawImg, '736x'),
+      fullUrl: upgradePinterestImageUrl(rawImg, 'originals'),
+      fallbackUrl: upgradePinterestImageUrl(rawImg, '736x'),
+      generalTags: plainDesc,
+      cleanSceneTags: '',
+      allTagsDisplay: [],
+      pageUrl: link || boardInfo.pageUrl,
+    });
+  }
+  return items;
+}
+
+export async function fetchPinterestBoardPins({ boards = [], activeBoardId = 'all', query = '' }) {
+  const list = Array.isArray(boards) ? boards : [];
+  if (!list.length) return [];
+
+  if (!isNativeAndroid()) {
+    throw new Error('Pinterest 画板在普通网页预览中受浏览器跨域限制，在安卓「回声绘境」APP 内可直接原生加载瀑布流。');
+  }
+
+  const targets = activeBoardId && activeBoardId !== 'all'
+    ? list.filter((b) => b.id === activeBoardId)
+    : list;
+
+  const settled = await Promise.allSettled(
+    targets.map(async (b) => {
+      const xml = await smartHttpText({ url: b.rssUrl, headers: PINTEREST_HEADERS, timeoutMs: 20000 });
+      return parsePinterestRssXml(xml, b);
+    })
+  );
+
+  const seen = new Set();
+  const merged = [];
+  let succeeded = 0;
+  for (const r of settled) {
+    if (r.status === 'fulfilled') {
+      succeeded += 1;
+      for (const item of r.value) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          merged.push(item);
+        }
+      }
+    }
+  }
+  if (succeeded === 0) {
+    throw new Error('画板加载失败，请检查网络连接以及该画板是否为公开状态');
+  }
+
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return merged;
+  return merged.filter((it) =>
+    `${it.title} ${it.generalTags} ${it.boardLabel}`.toLowerCase().includes(q)
+  );
+}
+
+export function extractPinterestPinUrl(text) {
+  const m = String(text || '').match(/https?:\/\/(?:pin\.it\/[^\s]+|(?:[a-z0-9-]+\.)?pinterest\.[a-z.]+\/pin\/[^\s]+)/i);
+  return m ? m[0].replace(/[),.;!?]+$/, '') : '';
+}
+
+export async function resolvePinterestPinImage(pinUrl) {
+  const html = await smartHttpText({ url: pinUrl, headers: PINTEREST_HEADERS, timeoutMs: 20000 });
+  const ogMatch = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i)
+    || html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i)
+    || html.match(/https:\/\/i\.pinimg\.com\/(?:originals|736x|564x)\/[^\s"'<>]+?\.(?:jpg|jpeg|png|webp)/i);
+  if (!ogMatch) throw new Error('未能从该 Pinterest 链接解析到图片');
+  const rawUrl = (ogMatch[1] || ogMatch[0]).replace(/&amp;/g, '&');
+  const bestUrl = upgradePinterestImageUrl(rawUrl, 'originals');
+  const dataUrl = await fetchRemoteImageAsDataUrl(bestUrl, 'pinterest');
+  return { dataUrl, imageUrl: bestUrl };
 }

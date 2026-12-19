@@ -305,3 +305,88 @@ export async function shareImageViaSystem({
 
   throw new Error('当前浏览器不支持系统分享图片，请配置 Discord Webhook 一键直发，或在安卓 APP 内使用系统分享。');
 }
+
+
+/**
+ * 发起纯文本/XML/HTML 请求（用于 Pinterest 公开画板与单图链接解析）
+ */
+export async function smartHttpText({ url, method = 'GET', headers = {}, timeoutMs = 20000 }) {
+  const capHttp = getCapHttp();
+  if (capHttp) {
+    const res = await capHttp.request({
+      url,
+      method,
+      headers: { ...headers },
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
+      responseType: 'text',
+    });
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`请求失败 (${res.status})`);
+    }
+    return typeof res.data === 'string' ? res.data : JSON.stringify(res.data || '');
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { method, headers: { ...headers }, signal: controller.signal });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`请求失败 (${res.status})`);
+    return text;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 获取冷启动时通过系统「分享」或「送到绘境」传入的内容
+ */
+export async function consumePendingShare() {
+  const saver = getGallerySaver();
+  if (!saver || typeof saver.consumePendingShare !== 'function') return null;
+  try {
+    const res = await saver.consumePendingShare();
+    return res?.hasShare ? res.payload : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 监听热启动时通过系统「分享」或「送到绘境」实时传入的内容
+ */
+export function onIncomingShare(handler) {
+  const saver = getGallerySaver();
+  if (!saver || typeof saver.addListener !== 'function') return () => {};
+  let handle = null;
+  Promise.resolve(saver.addListener('incomingShare', (payload) => {
+    if (payload) handler(payload);
+  })).then((h) => { handle = h; }).catch(() => {});
+  return () => {
+    try { handle?.remove?.(); } catch {}
+  };
+}
+
+/**
+ * 读取系统剪贴板文本（优先安卓原生通道，网页端降级到浏览器剪贴板）
+ */
+export async function readClipboardText() {
+  const saver = getGallerySaver();
+  if (saver && typeof saver.readClipboardText === 'function') {
+    try {
+      const res = await saver.readClipboardText();
+      return String(res?.text || '');
+    } catch {
+      return '';
+    }
+  }
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+    try {
+      return String((await navigator.clipboard.readText()) || '');
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}

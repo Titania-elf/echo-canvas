@@ -366,6 +366,7 @@
             <div class="site-switcher" role="tablist">
               <button class="site-tab active" data-site="danbooru" role="tab">Danbooru</button>
               <button class="site-tab" data-site="pixiv" role="tab">Pixiv</button>
+              <button class="site-tab" data-site="pinterest" role="tab">Pinterest</button>
             </div>
             <div class="site-search-wrap">
               <svg class="site-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -387,6 +388,7 @@
             </div>
 
             <div class="site-toolbar-right">
+              <button class="site-tool-btn" id="btn-pin-boards" type="button" style="display:none;">管理画板</button>
               <button class="site-tool-btn" id="btn-site-filter" type="button">
                 <span class="site-filter-dot" id="site-filter-dot" style="display:none;"></span>
                 <span id="site-filter-label">筛选</span>
@@ -485,6 +487,7 @@
         <button class="stab" data-stab="comfy">ComfyUI</button>
         <button class="stab" data-stab="sites">图站</button>
         <button class="stab" data-stab="discord">Discord</button>
+        <button class="stab" data-stab="bridge">回声之桥</button>
       </div>
       <div class="modal-body">
         <!-- 视觉反推设置 -->
@@ -570,6 +573,24 @@
             </div>
             <div class="hint-text">在 Discord 频道设置 → 整合 → Webhook 中新建并复制链接。不填也可直接用手机系统分享发到 DC。</div>
           </div>
+        </div>
+
+        <!-- 回声之桥联动配置 -->
+        <div class="stab-panel" id="stab-bridge">
+          <div class="field-group">
+            <label class="field-label">回声之桥链接</label>
+            <input type="text" id="input-bridge-url" class="input" placeholder="直接粘贴你连网页 AI 用的回声之桥完整链接" />
+            <div class="hint-text">粘贴同一条回声之桥地址即可，无需额外密钥或端口。连上后会自动同步 OC 设定与技能库，并实时接收网页 AI 推送的提示词。</div>
+          </div>
+          <label class="dc-toggle-row" style="margin:10px 0 12px;">
+            <span class="dc-toggle-title">收到网页 AI 推送时直接开始生图</span>
+            <input type="checkbox" id="chk-bridge-autogen" class="dc-switch" checked />
+          </label>
+          <div class="row-inline" style="gap:8px;">
+            <button type="button" class="btn-primary sm" id="btn-bridge-sync-now" style="flex:1;">连接并立即同步</button>
+            <button type="button" class="btn-soft sm" id="btn-bridge-disconnect">断开</button>
+          </div>
+          <div class="hint-text" id="bridge-status-text" style="margin-top:10px;">未连接</div>
         </div>
       </div>
       <div class="modal-foot">
@@ -876,6 +897,80 @@
           <button class="btn-soft sm" id="btn-pm-done">完成</button>
           <button class="btn-primary sm" id="btn-pm-generate">直接绘制</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+    <!-- 剪贴板新提示词浮动提示条 -->
+  <div class="clip-prompt-bar" id="clipboard-prompt-bar" style="display:none;">
+    <div class="clip-prompt-main">
+      <div class="clip-prompt-label">检测到新提示词</div>
+      <div class="clip-prompt-preview" id="clip-prompt-preview"></div>
+    </div>
+    <div class="clip-prompt-actions">
+      <button class="btn-soft xs" id="btn-clip-fill" type="button">填入</button>
+      <button class="btn-primary xs" id="btn-clip-gen" type="button">直接生图</button>
+      <button class="clip-prompt-close" id="btn-clip-dismiss" type="button" aria-label="关闭">✕</button>
+    </div>
+  </div>
+
+  <!-- 外部系统分享 / 选中直达确认弹窗 -->
+  <div class="modal-backdrop" id="modal-incoming-share" style="display:none;">
+    <div class="modal-card sm">
+      <div class="modal-head">
+        <h3 id="incoming-share-title">收到外部内容</h3>
+        <button class="modal-close" data-close="modal-incoming-share">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="incoming-share-text-view" style="display:none;">
+          <div class="field-group">
+            <label class="field-label">已提取的提示词（可直接修改）</label>
+            <textarea id="incoming-share-textarea" class="textarea no-bar" rows="5" placeholder="提示词内容..."></textarea>
+          </div>
+          <label class="dc-toggle-row" style="margin-top:8px;">
+            <span class="dc-toggle-title">以后收到分享文字时直接开始生图</span>
+            <input type="checkbox" id="chk-share-autogen" class="dc-switch" />
+          </label>
+        </div>
+        <div id="incoming-share-img-view" style="display:none;">
+          <div class="incoming-img-wrap">
+            <img id="incoming-share-img" alt="外部分享图片" />
+          </div>
+          <p class="hint-text" id="incoming-share-img-hint" style="margin-top:8px;text-align:center;">已载入外部图片，选择下一步操作</p>
+        </div>
+      </div>
+      <div class="modal-foot" id="incoming-share-foot-text" style="display:none;">
+        <button class="btn-soft sm" id="btn-share-fill-only" type="button">仅填入绘境</button>
+        <button class="btn-primary sm" id="btn-share-fill-gen" type="button">填入并直接生图</button>
+      </div>
+      <div class="modal-foot" id="incoming-share-foot-img" style="display:none;">
+        <button class="btn-soft sm" id="btn-share-as-ref" type="button">设为参考图</button>
+        <button class="btn-primary sm" id="btn-share-reverse" type="button">反推提示词</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pinterest 公开画板管理弹窗 -->
+  <div class="modal-backdrop" id="modal-pin-boards" style="display:none;">
+    <div class="modal-card sm">
+      <div class="modal-head">
+        <h3>Pinterest 公开画板</h3>
+        <button class="modal-close" data-close="modal-pin-boards">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field-group">
+          <label class="field-label">添加公开画板或主页链接</label>
+          <input type="text" id="input-pin-board-url" class="input" placeholder="粘贴 pinterest.com/用户名/画板名 或 用户名/画板名" />
+        </div>
+        <div class="field-group">
+          <label class="field-label">备注名称（选填）</label>
+          <div class="row-inline">
+            <input type="text" id="input-pin-board-name" class="input" placeholder="如：角色构图参考" />
+            <button class="btn-primary sm" id="btn-add-pin-board" type="button">添加</button>
+          </div>
+        </div>
+        <div class="pin-board-list" id="pin-board-list"></div>
+        <p class="hint-text" style="margin-top:10px;">仅支持公开状态的画板，每次拉取最新一批作品。刷官方 Pinterest 时也可以直接点「分享」→「回声绘境」把单图送进反推。</p>
       </div>
     </div>
   </div>

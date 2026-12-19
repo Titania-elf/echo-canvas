@@ -1,7 +1,10 @@
 package com.huisheng.huijing;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
 import androidx.core.content.FileProvider;
 import android.media.MediaScannerConnection;
@@ -17,12 +20,133 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
 
 @CapacitorPlugin(name = "GallerySaver")
 public class GallerySaverPlugin extends Plugin {
+
+    private static volatile GallerySaverPlugin activeInstance;
+    private static volatile JSObject pendingShare;
+
+    @Override
+    public void load() {
+        super.load();
+        activeInstance = this;
+    }
+
+    public static void handleIncomingIntent(Context ctx, Intent intent) {
+        if (ctx == null || intent == null) return;
+        String action = intent.getAction();
+        String type = intent.getType();
+        JSObject payload = null;
+
+        try {
+            if (Intent.ACTION_PROCESS_TEXT.equals(action)) {
+                CharSequence cs = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT);
+                if (cs != null && cs.toString().trim().length() > 0) {
+                    payload = new JSObject();
+                    payload.put("type", "text");
+                    payload.put("source", "process_text");
+                    payload.put("text", cs.toString());
+                }
+            } else if (Intent.ACTION_SEND.equals(action) && type != null) {
+                if (type.startsWith("image/")) {
+                    Uri imgUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                    if (imgUri != null) {
+                        String dataUrl = readUriToDataUrl(ctx, imgUri, type);
+                        if (dataUrl != null) {
+                            payload = new JSObject();
+                            payload.put("type", "image");
+                            payload.put("source", "share_image");
+                            payload.put("dataUrl", dataUrl);
+                            String extraText = intent.getStringExtra(Intent.EXTRA_TEXT);
+                            if (extraText != null) payload.put("text", extraText);
+                        }
+                    }
+                } else if (type.startsWith("text/")) {
+                    String extraText = intent.getStringExtra(Intent.EXTRA_TEXT);
+                    if (extraText != null && extraText.trim().length() > 0) {
+                        payload = new JSObject();
+                        payload.put("type", "text");
+                        payload.put("source", "share_text");
+                        payload.put("text", extraText);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        if (payload != null) {
+            pendingShare = payload;
+            GallerySaverPlugin inst = activeInstance;
+            if (inst != null) {
+                inst.notifyListeners("incomingShare", payload, true);
+            }
+        }
+    }
+
+    private static String readUriToDataUrl(Context ctx, Uri uri, String fallbackMime) {
+        try {
+            ContentResolver resolver = ctx.getContentResolver();
+            String mime = resolver.getType(uri);
+            if (mime == null || mime.isEmpty() || mime.equals("image/*")) {
+                mime = (fallbackMime != null && !fallbackMime.equals("image/*")) ? fallbackMime : "image/jpeg";
+            }
+            try (InputStream in = resolver.openInputStream(uri)) {
+                if (in == null) return null;
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n;
+                int total = 0;
+                while ((n = in.read(buf)) > 0) {
+                    total += n;
+                    if (total > 12 * 1024 * 1024) break;
+                    baos.write(buf, 0, n);
+                }
+                String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                return "data:" + mime + ";base64," + b64;
+            }
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @PluginMethod
+    public void consumePendingShare(PluginCall call) {
+        JSObject data = pendingShare;
+        pendingShare = null;
+        JSObject ret = new JSObject();
+        if (data != null) {
+            ret.put("hasShare", true);
+            ret.put("payload", data);
+        } else {
+            ret.put("hasShare", false);
+        }
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void readClipboardText(PluginCall call) {
+        JSObject ret = new JSObject();
+        String text = "";
+        try {
+            ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip()) {
+                ClipData clip = cm.getPrimaryClip();
+                if (clip != null && clip.getItemCount() > 0) {
+                    CharSequence cs = clip.getItemAt(0).coerceToText(getContext());
+                    if (cs != null) text = cs.toString();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        ret.put("text", text);
+        call.resolve(ret);
+    }
 
     @PluginMethod
     public void saveImage(PluginCall call) {
