@@ -42,7 +42,9 @@ const state = {
   loraFilter: 'all',
   recipeCatalog: [],
   recipeFilter: 'all',
-  activeStudioDrawer: null,
+  customNegativePrompt: '',
+  sidebarCollapsed: false,
+  inspectorOpen: true,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -70,12 +72,41 @@ function applyTheme(theme) {
   if (meta) {
     meta.setAttribute('content', state.theme === 'dark' ? '#111319' : '#f6f7fb');
   }
-  $('topbar-status').textContent = state.theme === 'dark' ? '暗室模式 · 回声绘境' : '白瓷画廊 · 回声绘境';
+  $('topbar-status').textContent = state.theme === 'dark' ? '暗室模式' : '白瓷画廊';
   $('icon-theme').innerHTML = state.theme === 'dark'
     ? '<circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>'
     : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>';
 }
 
+const PAGE_TITLES = { studio: '创作', ocs: 'OC 档案', sites: '图站', gallery: '画册' };
+function isMobileViewport() { return window.innerWidth <= 820; }
+function closeMobileSidebar() {
+  $('app-sidebar')?.classList.remove('mobile-open');
+  $('sidebar-backdrop')?.classList.remove('show');
+}
+function closeMobileInspector() {
+  $('d-inspector')?.classList.remove('mobile-open');
+  $('inspector-backdrop')?.classList.remove('show');
+}
+function setSidebarCollapsed(collapsed) {
+  state.sidebarCollapsed = Boolean(collapsed);
+  $('app-sidebar')?.classList.toggle('collapsed', state.sidebarCollapsed);
+  const btn = $('btn-toggle-sidebar');
+  if (btn) btn.textContent = state.sidebarCollapsed ? '»' : '«';
+}
+function toggleInspector(forceOpen) {
+  const ins = $('d-inspector');
+  const bg = $('inspector-backdrop');
+  if (!ins) return;
+  if (isMobileViewport()) {
+    const nextOpen = typeof forceOpen === 'boolean' ? forceOpen : !ins.classList.contains('mobile-open');
+    ins.classList.toggle('mobile-open', nextOpen);
+    bg?.classList.toggle('show', nextOpen);
+  } else {
+    state.inspectorOpen = typeof forceOpen === 'boolean' ? forceOpen : !state.inspectorOpen;
+    ins.classList.toggle('collapsed', !state.inspectorOpen);
+  }
+}
 function switchTab(tabName) {
   state.activeTab = tabName;
   document.querySelectorAll('.tab-panel').forEach((el) => {
@@ -84,32 +115,37 @@ function switchTab(tabName) {
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabName);
   });
-  if (tabName === 'sites' && !state.siteLoadedOnce) {
-    loadSitePosts(true);
-  }
+  const titleEl = $('d-page-title');
+  if (titleEl) titleEl.textContent = PAGE_TITLES[tabName] || '创作';
+  const insBtn = $('btn-toggle-inspector');
+  if (insBtn) insBtn.style.display = tabName === 'studio' ? '' : 'none';
+  const engineSeg = $('topbar-engine-seg');
+  if (engineSeg) engineSeg.style.display = tabName === 'studio' ? '' : 'none';
+  closeMobileSidebar();
+  if (tabName !== 'studio') closeMobileInspector();
+  if (tabName === 'sites' && !state.siteLoadedOnce) loadSitePosts(true);
 }
 
 function updateEngineUI() {
-  document.querySelectorAll('.engine-bar .seg-btn').forEach((btn) => {
+  document.querySelectorAll('#topbar-engine-seg .seg-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.engine === state.activeEngine);
   });
-
   const pill = $('btn-engine-pill');
   if (state.activeEngine === 'nai') {
     const ready = Boolean(state.settings.nai.apiKey?.trim());
-    pill.textContent = ready ? 'NAI 已就绪' : '点此填 NAI Token';
+    pill.textContent = ready ? 'NAI 已就绪' : '未配置';
     pill.classList.toggle('ok', ready);
   } else {
     const ready = Boolean(state.settings.comfy.serverUrl?.trim());
-    pill.textContent = ready ? 'ComfyUI 本地通道' : '点此配 ComfyUI';
+    pill.textContent = ready ? 'ComfyUI 已连接' : '未配置';
     pill.classList.toggle('ok', ready);
   }
   const isComfy = state.activeEngine === 'comfy';
-  if ($('cap-comfy-model')) $('cap-comfy-model').style.display = isComfy ? '' : 'none';
-  if ($('cap-comfy-lora')) $('cap-comfy-lora').style.display = isComfy ? '' : 'none';
-  if (!isComfy && (state.activeStudioDrawer === 'comfy-model' || state.activeStudioDrawer === 'comfy-lora')) toggleStudioDrawer(null);
+  if ($('ins-comfy-section')) $('ins-comfy-section').style.display = isComfy ? '' : 'none';
+  if ($('ins-lora-section')) $('ins-lora-section').style.display = isComfy ? '' : 'none';
+  if ($('ins-comfy-steps-wrap')) $('ins-comfy-steps-wrap').style.display = isComfy ? '' : 'none';
+  if ($('ins-comfy-extra-wrap')) $('ins-comfy-extra-wrap').style.display = isComfy ? '' : 'none';
   if (isComfy) renderComfyStudioPanel();
-  updateStudioCapsules();
   updateCharRefVisibility();
   updatePromptPreview();
 }
@@ -123,39 +159,29 @@ function getSelectedOutfit(oc) {
   return (oc.outfits || []).find((f) => f.id === state.selectedOutfitId) || null;
 }
 
-function toggleStudioDrawer(name, forceOpen = false) {
-  const next = !name ? null : (forceOpen ? name : (state.activeStudioDrawer === name ? null : name));
-  state.activeStudioDrawer = next;
-  document.querySelectorAll('.studio-drawer').forEach((el) => { el.style.display = next && el.id === `drawer-${next}` ? '' : 'none'; });
-  document.querySelectorAll('#studio-capsule-bar .capsule-chip').forEach((chip) => { chip.classList.toggle('open', Boolean(next && chip.dataset.drawer === next)); });
+function updatePromptEditorCharCount() {
+  const el = $('pm-char-count');
+  if (!el) return;
+  const len = ($('pm-pos-input')?.value || '').length;
+  el.textContent = `${len} 字符 · 支持自由滚动编辑长文本`;
 }
-
-function updateStudioCapsules() {
-  const c = state.settings.comfy;
-  const modelCap = $('cap-comfy-model'), modelText = $('cap-comfy-model-text');
-  if (modelCap && modelText) {
-    const shortModel = (c.checkpoint || '').split(/[\\/]/).pop().replace(/\.(safetensors|ckpt|pt)$/i, '');
-    const wf = state.workflows.find((w) => w.id === c.workflowId);
-    modelText.textContent = shortModel ? shortModel.slice(0, 16) : (wf ? wf.name.slice(0, 14) : '模型 · 工作流');
-    modelCap.classList.toggle('has-value', Boolean(shortModel || wf));
-  }
-  const loraCap = $('cap-comfy-lora'), loraText = $('cap-comfy-lora-text');
-  if (loraCap && loraText) {
-    const n = (c.selectedLoras || []).filter((l) => l && l.enabled !== false).length;
-    loraText.textContent = n > 0 ? `LoRA · ${n}` : 'LoRA · 配方';
-    loraCap.classList.toggle('has-value', n > 0);
-  }
-  const ratioText = $('cap-ratio-text');
-  if (ratioText) {
-    const w = state.activeEngine === 'comfy' ? c.width : state.settings.nai.width;
-    const h = state.activeEngine === 'comfy' ? c.height : state.settings.nai.height;
-    const map = { '832x1216': '2:3 竖图', '1216x832': '3:2 横图', '1024x1024': '1:1 方图', '768x1344': '9:16 壁纸' };
-    ratioText.textContent = map[`${w}x${h}`] || `${w}×${h}`;
-  }
-  const ocCap = $('cap-oc'), ocText = $('cap-oc-text'), oc = getSelectedOC();
-  if (ocCap && ocText) { ocText.textContent = oc ? `OC · ${oc.name}` : 'OC（可选）'; ocCap.classList.toggle('has-value', Boolean(oc)); }
-  const refCap = $('cap-ref'), refText = $('cap-ref-text');
-  if (refCap && refText) { const hasRef = Boolean(state.refImageDataUrl); refText.textContent = hasRef ? '已载参考图' : '参考图反推'; refCap.classList.toggle('has-value', hasRef); }
+function openPromptEditor() {
+  const modal = $('modal-prompt-editor');
+  if (!modal) return;
+  const pos = $('pm-pos-input');
+  const extra = $('pm-extra-input');
+  const neg = $('pm-neg-input');
+  if (pos) pos.value = $('input-scene-tags')?.value || '';
+  if (extra) extra.value = $('input-extra-tags')?.value || '';
+  if (neg) neg.value = state.customNegativePrompt || '';
+  updatePromptEditorCharCount();
+  updatePromptPreview();
+  modal.style.display = 'flex';
+  setTimeout(() => pos?.focus(), 40);
+}
+function closePromptEditor() {
+  const modal = $('modal-prompt-editor');
+  if (modal) modal.style.display = 'none';
 }
 
 function updateCharRefVisibility() {
@@ -177,6 +203,7 @@ function assemblePrompts() {
   if (extraTags) positiveParts.push(extraTags);
 
   const negativeParts = [];
+  if (state.customNegativePrompt?.trim()) negativeParts.push(state.customNegativePrompt.trim());
   if (oc?.negativePrompt?.trim()) negativeParts.push(oc.negativePrompt.trim());
 
   return {
@@ -187,7 +214,9 @@ function assemblePrompts() {
 
 function updatePromptPreview() {
   const { positive } = assemblePrompts();
-  $('prompt-preview-text').textContent = positive || '（请先选择 OC 或输入画面描述）';
+  const preview = $('prompt-preview-text');
+  if (preview) preview.textContent = positive || '（请先选择 OC 或输入画面描述）';
+  updatePromptEditorCharCount();
 }
 
 function setStudioReferenceImage(dataUrl, summaryText) {
@@ -197,8 +226,7 @@ function setStudioReferenceImage(dataUrl, summaryText) {
   $('ref-empty-view').style.display = 'none';
   $('ref-preview-view').style.display = 'flex';
   $('btn-clear-ref').style.display = 'inline-block';
-  updateStudioCapsules();
-  toggleStudioDrawer('ref', true);
+  if (isMobileViewport()) toggleInspector(true);
 }
 
 /* ==================== OC 渲染与管理 ==================== */
@@ -788,7 +816,6 @@ function renderComfyStudioPanel() {
   if ($('studio-comfy-steps')) $('studio-comfy-steps').value = c.steps ?? 26;
   if ($('studio-comfy-cfg')) $('studio-comfy-cfg').value = c.cfg ?? 6.5;
   renderStudioLoraList();
-  updateStudioCapsules();
 }
 
 async function handleSyncComfy(fromSettings = false) {
@@ -976,7 +1003,11 @@ function selectRatio(w, h) {
   document.querySelectorAll('.ratio-chip').forEach((c) => {
     c.classList.toggle('active', c.dataset.w === String(w) && c.dataset.h === String(h));
   });
-  updateStudioCapsules();
+  const hint = $('ins-ratio-hint');
+  if (hint) {
+    const ratioMap = { '832x1216': '2:3', '1216x832': '3:2', '1024x1024': '1:1', '768x1344': '9:16' };
+    hint.textContent = ratioMap[`${w}x${h}`] || `${w}×${h}`;
+  }
 }
 
 async function handleGenerate() {
@@ -1051,16 +1082,20 @@ async function handleGenerate() {
     $('stage-empty').style.display = 'none';
     $('result-img').src = savedArt.imageDataUrl;
     $('result-img').style.display = 'block';
-    $('result-meta-badge').textContent = `${savedArt.width}×${savedArt.height} · Seed ${savedArt.seed}`;
-    $('stage-footer').style.display = 'flex';
-    $('studio-result-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if ($('btn-result-save')) $('btn-result-save').style.display = 'grid';
+    const metaBadge = $('result-meta-badge');
+    if (metaBadge) {
+      metaBadge.textContent = `${savedArt.width}×${savedArt.height} · Seed ${savedArt.seed}`;
+      metaBadge.style.display = 'block';
+    }
+    if ($('btn-result-again')) $('btn-result-again').style.display = 'block';
     showToast('绘制完成，已自动收入本地画册');
   } catch (err) {
     showToast(err.message || '绘制失败，请检查接口配置', 4200);
   } finally {
     state.isGenerating = false;
     btn.disabled = false;
-    $('btn-generate-text').textContent = '开始绘制';
+    $('btn-generate-text').textContent = '绘制';
     progress.style.display = 'none';
   }
 }
@@ -1070,6 +1105,18 @@ function bindEvents() {
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
+  $('btn-toggle-sidebar')?.addEventListener('click', async () => {
+    setSidebarCollapsed(!state.sidebarCollapsed);
+    await db.setSetting('sidebarCollapsed', state.sidebarCollapsed).catch(() => {});
+  });
+  $('btn-mobile-menu')?.addEventListener('click', () => {
+    $('app-sidebar')?.classList.add('mobile-open');
+    $('sidebar-backdrop')?.classList.add('show');
+  });
+  $('sidebar-backdrop')?.addEventListener('click', closeMobileSidebar);
+  $('btn-toggle-inspector')?.addEventListener('click', () => toggleInspector());
+  $('btn-close-inspector')?.addEventListener('click', closeMobileInspector);
+  $('inspector-backdrop')?.addEventListener('click', closeMobileInspector);
 
   $('btn-theme').addEventListener('click', async () => {
     applyTheme(state.theme === 'light' ? 'dark' : 'light');
@@ -1094,7 +1141,7 @@ function bindEvents() {
     });
   });
 
-  document.querySelectorAll('.engine-bar .seg-btn').forEach((btn) => {
+  document.querySelectorAll('#topbar-engine-seg .seg-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       state.activeEngine = btn.dataset.engine;
       await db.setSetting('activeEngine', state.activeEngine);
@@ -1106,15 +1153,52 @@ function bindEvents() {
     chip.addEventListener('click', () => selectRatio(chip.dataset.w, chip.dataset.h));
   });
 
-  $('btn-toggle-prompt-preview').addEventListener('click', () => {
-    const box = $('prompt-preview-box');
-    const show = box.style.display === 'none';
-    box.style.display = show ? 'block' : 'none';
-    $('btn-toggle-prompt-preview').textContent = show ? '收起融合词' : '查看融合词';
-    if (show) updatePromptPreview();
+  $('btn-expand-prompt')?.addEventListener('click', openPromptEditor);
+  $('btn-pm-close')?.addEventListener('click', closePromptEditor);
+  $('btn-pm-done')?.addEventListener('click', closePromptEditor);
+  $('btn-pm-clear')?.addEventListener('click', () => {
+    if ($('pm-pos-input')) $('pm-pos-input').value = '';
+    if ($('input-scene-tags')) $('input-scene-tags').value = '';
+    if ($('pm-extra-input')) $('pm-extra-input').value = '';
+    if ($('input-extra-tags')) $('input-extra-tags').value = '';
+    updatePromptPreview();
+    $('pm-pos-input')?.focus();
+    showToast('已清空正向提示词');
   });
-  $('input-scene-tags').addEventListener('input', updatePromptPreview);
-  $('input-extra-tags').addEventListener('input', updatePromptPreview);
+  $('btn-pm-generate')?.addEventListener('click', () => {
+    closePromptEditor();
+    handleGenerate();
+  });
+  $('pm-pos-input')?.addEventListener('input', (e) => {
+    if ($('input-scene-tags')) $('input-scene-tags').value = e.target.value;
+    updatePromptPreview();
+  });
+  $('pm-extra-input')?.addEventListener('input', (e) => {
+    if ($('input-extra-tags')) $('input-extra-tags').value = e.target.value;
+    updatePromptPreview();
+  });
+  $('pm-neg-input')?.addEventListener('input', (e) => {
+    state.customNegativePrompt = e.target.value;
+    updatePromptPreview();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('modal-prompt-editor')?.style.display !== 'none') closePromptEditor();
+  });
+
+  $('input-scene-tags').addEventListener('input', (e) => {
+    if ($('pm-pos-input') && $('modal-prompt-editor')?.style.display !== 'none') $('pm-pos-input').value = e.target.value;
+    updatePromptPreview();
+  });
+  $('input-scene-tags').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleGenerate();
+    }
+  });
+  $('input-extra-tags').addEventListener('input', (e) => {
+    if ($('pm-extra-input') && $('modal-prompt-editor')?.style.display !== 'none') $('pm-extra-input').value = e.target.value;
+    updatePromptPreview();
+  });
 
   $('ref-empty-view').addEventListener('click', () => $('input-ref-file').click());
   $('btn-rechoose-ref').addEventListener('click', () => $('input-ref-file').click());
@@ -1124,12 +1208,11 @@ function bindEvents() {
     $('ref-empty-view').style.display = 'block';
     $('ref-preview-view').style.display = 'none';
     $('btn-clear-ref').style.display = 'none';
-    updateStudioCapsules();
   });
-  document.querySelectorAll('#studio-capsule-bar .capsule-chip').forEach((chip) => chip.addEventListener('click', () => toggleStudioDrawer(chip.dataset.drawer)));
-  document.querySelectorAll('[data-close-drawer]').forEach((btn) => btn.addEventListener('click', () => toggleStudioDrawer(null)));
-  $('btn-clear-prompt').addEventListener('click', () => { $('input-scene-tags').value = ''; $('input-extra-tags').value = ''; updatePromptPreview(); showToast('已清空提示词'); });
-  $('btn-result-view').addEventListener('click', () => { if (state.lastResult?.id) openViewerModal(state.lastResult.id); });
+
+  $('result-img')?.addEventListener('click', () => {
+    if (state.lastResult?.id) openViewerModal(state.lastResult.id);
+  });
   $('input-ref-file').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1297,7 +1380,7 @@ function bindEvents() {
   $('btn-test-comfy').addEventListener('click', () => handleSyncComfy(true));
   $('btn-comfy-quick-sync').addEventListener('click', () => handleSyncComfy(false));
   $('btn-studio-import-wf').addEventListener('click', () => $('input-comfy-wf-file').click());
-  $('studio-comfy-workflow').addEventListener('change', (e) => { state.settings.comfy.workflowId = e.target.value; $('set-comfy-workflow').value = e.target.value; updateDeleteWorkflowBtn(); persistComfySettings(); updateStudioCapsules(); });
+  $('studio-comfy-workflow').addEventListener('change', (e) => { state.settings.comfy.workflowId = e.target.value; $('set-comfy-workflow').value = e.target.value; updateDeleteWorkflowBtn(); persistComfySettings(); });
   $('set-comfy-workflow').addEventListener('change', () => updateDeleteWorkflowBtn());
   $('btn-delete-comfy-wf').addEventListener('click', async () => {
     const id = $('set-comfy-workflow').value;
@@ -1309,7 +1392,7 @@ function bindEvents() {
     renderWorkflowSelect();
     showToast('已删除该自定义工作流');
   });
-  $('studio-comfy-model').addEventListener('change', (e) => { const { type, name } = decodeComfyModelValue(e.target.value); state.settings.comfy.checkpoint = name; state.settings.comfy.baseModelType = type; persistComfySettings(); updateStudioCapsules(); });
+  $('studio-comfy-model').addEventListener('change', (e) => { const { type, name } = decodeComfyModelValue(e.target.value); state.settings.comfy.checkpoint = name; state.settings.comfy.baseModelType = type; persistComfySettings(); });
   $('studio-comfy-sampler').addEventListener('change', (e) => { state.settings.comfy.sampler = e.target.value; persistComfySettings(); });
   $('studio-comfy-scheduler').addEventListener('change', (e) => { state.settings.comfy.scheduler = e.target.value; persistComfySettings(); });
   $('studio-comfy-steps').addEventListener('change', (e) => { state.settings.comfy.steps = Math.min(80, Math.max(1, Number(e.target.value) || 26)); persistComfySettings(); });
@@ -1433,6 +1516,7 @@ function bindEvents() {
 async function init() {
   const savedTheme = await db.getSetting('theme', 'light');
   const savedEngine = await db.getSetting('activeEngine', 'nai');
+  const savedSidebarCollapsed = await db.getSetting('sidebarCollapsed', false);
   const savedVision = await db.getSetting('vision', null);
   const savedNai = await db.getSetting('nai', null);
   const savedComfy = await db.getSetting('comfy', null);
@@ -1454,6 +1538,7 @@ async function init() {
   }
 
   applyTheme(savedTheme);
+  setSidebarCollapsed(savedSidebarCollapsed);
   bindEvents();
   renderStudioOCs();
   renderOCLibrary();

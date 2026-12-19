@@ -8,171 +8,238 @@
   <link rel="stylesheet" href="css/app.css" />
 </head>
 <body>
-  <div class="app-shell">
-    <!-- 顶部应用栏 -->
-    <header class="app-topbar">
-      <div class="brand-left">
-        <img src="assets/logo.png" alt="回声绘境" class="brand-logo" />
-        <div class="brand-meta">
-          <div class="brand-name">回声绘境</div>
-          <div class="brand-sub" id="topbar-status">白瓷画廊 · 回声绘境</div>
+  <div class="app-shell d-shell">
+    <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+
+    <!-- 左侧可伸缩导航侧边栏（收纳 4 个主菜单） -->
+    <aside class="app-sidebar" id="app-sidebar">
+      <div class="sb-head">
+        <div class="sb-brand">
+          <img src="assets/logo.png" alt="回声绘境" class="sb-logo" />
+          <span class="sb-label sb-brand-name">回声绘境</span>
         </div>
+        <button class="sb-toggle" id="btn-toggle-sidebar" title="收起/展开侧边栏" aria-label="收起或展开侧边栏">«</button>
       </div>
-      <div class="topbar-actions">
-        <button class="icon-btn" id="btn-theme" title="切换白瓷/暗室模式" aria-label="切换主题">
-          <svg id="icon-theme" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+
+      <nav class="sb-nav">
+        <button class="nav-item active" data-tab="studio" title="创作">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>
+          <span class="sb-label">创作</span>
+        </button>
+        <button class="nav-item" data-tab="ocs" title="OC 档案">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span class="sb-label">OC 档案</span>
+        </button>
+        <button class="nav-item" data-tab="sites" title="图站">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <span class="sb-label">图站</span>
+        </button>
+        <button class="nav-item" data-tab="gallery" title="画册">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+          <span class="sb-label">画册</span>
+        </button>
+      </nav>
+
+      <div class="sb-foot">
+        <button class="sb-action-btn" id="btn-theme" title="切换白瓷/暗室模式" aria-label="切换主题">
+          <svg id="icon-theme" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
           </svg>
+          <span class="sb-label" id="topbar-status">白瓷画廊</span>
         </button>
-        <button class="icon-btn" id="btn-settings" title="接口与引擎设置" aria-label="设置">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <button class="sb-action-btn" id="btn-settings" title="接口与引擎设置" aria-label="设置">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"></circle>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
           </svg>
+          <span class="sb-label">设置</span>
         </button>
       </div>
-    </header>
+    </aside>
 
-    <!-- 主内容滚动区 -->
-    <main class="app-main no-bar">
-      <!-- TAB 1: 创作工作台（画布优先 + 胶囊挂载 + 宽屏双栏） -->
-      <section class="tab-panel active" id="tab-studio">
-        <div class="engine-bar">
-          <div class="segmented" role="tablist">
+    <!-- 右侧主工作区 -->
+    <div class="d-workspace-main">
+      <!-- 顶部纤细状态栏 -->
+      <header class="app-topbar d-topbar">
+        <div class="d-topbar-left">
+          <button class="icon-btn sm mobile-only-btn" id="btn-mobile-menu" aria-label="展开导航菜单">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <span class="d-page-title" id="d-page-title">创作</span>
+          <div class="segmented compact-seg" role="tablist" id="topbar-engine-seg">
             <button class="seg-btn active" data-engine="nai">NovelAI</button>
-            <button class="seg-btn" data-engine="comfy">本地 ComfyUI</button>
+            <button class="seg-btn" data-engine="comfy">ComfyUI</button>
           </div>
-          <button class="status-pill" id="btn-engine-pill">未配置</button>
         </div>
-        <div class="studio-workspace">
-          <div class="studio-stage-col">
-            <div class="card stage-card" id="studio-result-card">
-              <div class="stage-viewport" id="stage-viewport">
-                <div class="stage-empty" id="stage-empty">
-                  <div class="stage-empty-mark">✦</div>
-                  <div class="stage-empty-title">准备就绪，写下画面即可开始绘制</div>
-                  <div class="stage-empty-sub" id="stage-empty-sub">生图完成后会直接在这里展示，无需向下翻找</div>
-                </div>
-                <img id="result-img" alt="生成结果" style="display:none;" />
-                <div class="stage-loading-overlay" id="gen-progress" style="display:none;"></div>
+        <div class="topbar-actions">
+          <button class="status-pill" id="btn-engine-pill">未配置</button>
+          <button class="btn-soft sm" id="btn-toggle-inspector">参数栏</button>
+        </div>
+      </header>
+
+      <!-- 主内容区 -->
+      <main class="app-main d-main no-bar">
+        <!-- TAB 1: 方案 D 三栏专业工作台 -->
+        <section class="tab-panel active d-studio-panel" id="tab-studio">
+          <div class="d-canvas-col">
+            <div class="d-art-stage" id="studio-result-card">
+              <button class="stage-save-icon" id="btn-result-save" title="保存到手机相册" aria-label="保存到手机相册" style="display:none;">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              </button>
+              <div class="stage-empty" id="stage-empty">
+                <div class="stage-empty-mark">✦</div>
+                <div class="stage-empty-title">准备就绪，写下画面即可开始绘制</div>
+                <div class="stage-empty-sub">成图会直接在此完整呈现，右上角可一键存入相册</div>
               </div>
-              <div class="stage-footer" id="stage-footer" style="display:none;">
-                <span class="badge-ok" id="result-meta-badge"></span>
-                <div class="stage-footer-btns">
-                  <button class="btn-soft sm" id="btn-result-view">放大</button>
-                  <button class="btn-soft sm" id="btn-result-save">存相册</button>
-                  <button class="btn-primary sm" id="btn-result-again">再来一张</button>
-                </div>
-              </div>
+              <img id="result-img" alt="生成结果" style="display:none;cursor:zoom-in;" title="点击放大查看" />
+              <div class="stage-meta-pill" id="result-meta-badge" style="display:none;"></div>
+              <div class="stage-loading-overlay" id="gen-progress" style="display:none;"></div>
+            </div>
+
+            <div class="d-prompt-dock">
+              <button class="d-expand-btn" id="btn-expand-prompt" title="展开大文本框编辑长提示词" aria-label="展开提示词编辑">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+              </button>
+              <input type="text" id="input-scene-tags" class="d-prompt-input" placeholder="输入画面描述、光影与氛围，点左侧按钮可展开大文本框…" />
+              <button class="btn-primary d-gen-btn" id="btn-generate">
+                <span id="btn-generate-text">绘制</span>
+              </button>
             </div>
           </div>
-          <div class="studio-control-col">
-            <div class="card prompt-hero-card">
-              <div class="card-head" style="margin-bottom:8px;">
-                <div class="card-title">画面提示词</div>
-                <div class="head-inline-actions">
-                  <button class="text-btn" id="btn-toggle-prompt-preview">融合词</button>
-                  <button class="text-btn muted-btn" id="btn-clear-prompt">清空</button>
-                </div>
-              </div>
-              <textarea id="input-scene-tags" class="textarea hero-textarea" rows="3" placeholder="输入想画的画面、光影、氛围或标签…"></textarea>
-              <input type="text" id="input-extra-tags" class="input compact-extra-input" placeholder="补充细节 / LoRA 触发词（选填）" />
-              <div class="prompt-preview-box" id="prompt-preview-box" style="display:none;">
-                <div class="prompt-preview-label">即将发送给生图引擎的最终融合提示词：</div>
-                <div class="prompt-preview-text" id="prompt-preview-text"></div>
-              </div>
-              <div class="studio-capsule-bar no-bar" id="studio-capsule-bar">
-                <button class="capsule-chip" data-drawer="comfy-model" id="cap-comfy-model" style="display:none;"><span class="cap-dot"></span><span id="cap-comfy-model-text">模型 · 工作流</span></button>
-                <button class="capsule-chip" data-drawer="comfy-lora" id="cap-comfy-lora" style="display:none;"><span class="cap-dot"></span><span id="cap-comfy-lora-text">LoRA · 配方</span></button>
-                <button class="capsule-chip" data-drawer="ratio" id="cap-ratio"><span id="cap-ratio-text">2:3 竖图</span></button>
-                <button class="capsule-chip oc-cap" data-drawer="oc" id="cap-oc"><span id="cap-oc-text">OC（可选）</span></button>
-                <button class="capsule-chip" data-drawer="ref" id="cap-ref"><span id="cap-ref-text">参考图反推</span></button>
-              </div>
+
+          <!-- 右侧可伸缩参数栏 -->
+          <div class="inspector-backdrop" id="inspector-backdrop"></div>
+          <aside class="d-inspector no-bar" id="d-inspector">
+            <div class="d-ins-head mobile-only-flex">
+              <span style="font-size:13.5px;font-weight:700;">生成参数</span>
+              <button class="icon-btn sm" id="btn-close-inspector">✕</button>
             </div>
-            <div class="card studio-drawer" id="drawer-comfy-model" style="display:none;">
-              <div class="card-head">
-                <div class="card-title"><span class="step-dot comfy">C</span>模型与工作流</div>
-                <div class="head-inline-actions"><button class="text-btn" id="btn-comfy-quick-sync">同步电脑</button><button class="icon-btn sm" data-close-drawer="true">✕</button></div>
+
+            <div class="ins-section" id="ins-comfy-section" style="display:none;">
+              <div class="ins-row-head">
+                <span class="ins-label">工作流与底模</span>
+                <button class="text-btn" id="btn-comfy-quick-sync">同步电脑</button>
               </div>
-              <div class="field-group">
-                <label class="field-label">当前工作流</label>
-                <div class="input-action-row"><select id="studio-comfy-workflow" class="input"><option value="builtin_sdxl">内置标准文生图工作流</option></select><button class="btn-soft sm" id="btn-studio-import-wf">+ 导入</button></div>
+              <div class="input-action-row">
+                <select id="studio-comfy-workflow" class="input sm-in">
+                  <option value="builtin_sdxl">内置标准文生图工作流</option>
+                </select>
+                <button class="btn-soft sm" id="btn-studio-import-wf">+ 导入</button>
               </div>
-              <div class="field-group">
-                <label class="field-label">底模（自动区分扩散模型 / 传统底模）</label>
-                <select id="studio-comfy-model" class="input"><option value="">点「同步电脑」自动拉取 Anima / Krea2 / Moss 等底模</option></select>
+              <select id="studio-comfy-model" class="input sm-in" style="margin-top:6px;">
+                <option value="">点「同步电脑」自动拉取底模</option>
+              </select>
+            </div>
+
+            <div class="ins-section">
+              <div class="ins-row-head">
+                <span class="ins-label">画幅比例</span>
+                <span class="ins-hint" id="ins-ratio-hint">2:3</span>
               </div>
-              <div class="two-col">
-                <div class="field-group"><label class="field-label">采样器</label><select id="studio-comfy-sampler" class="input"></select></div>
-                <div class="field-group"><label class="field-label">调度器</label><select id="studio-comfy-scheduler" class="input"></select></div>
-              </div>
-              <div class="two-col">
-                <div class="field-group"><label class="field-label">采样步数</label><input type="number" id="studio-comfy-steps" class="input" min="1" max="80" /></div>
-                <div class="field-group"><label class="field-label">CFG 引导</label><input type="number" id="studio-comfy-cfg" class="input" step="0.5" min="1" max="20" /></div>
+              <div class="ratio-row compact-ratios" id="studio-ratio-row">
+                <button class="ratio-chip active" data-w="832" data-h="1216">2:3</button>
+                <button class="ratio-chip" data-w="1216" data-h="832">3:2</button>
+                <button class="ratio-chip" data-w="1024" data-h="1024">1:1</button>
+                <button class="ratio-chip" data-w="768" data-h="1344">9:16</button>
               </div>
             </div>
 
-            <div class="card studio-drawer" id="drawer-comfy-lora" style="display:none;">
-              <div class="card-head">
-                <div class="card-title"><span class="step-dot comfy">L</span>LoRA 与配方 <span class="comfy-lora-count" id="studio-lora-count" style="margin-left:4px;">0 个已启用</span></div>
-                <button class="icon-btn sm" data-close-drawer="true">✕</button>
+            <div class="ins-section" id="ins-lora-section" style="display:none;">
+              <div class="ins-row-head">
+                <span class="ins-label">LoRA 与配方</span>
+                <span class="comfy-lora-count" id="studio-lora-count">0 个已启用</span>
               </div>
               <div class="comfy-action-pair">
                 <button class="btn-soft sm full" id="btn-open-lora-picker">+ 挑 LoRA</button>
                 <button class="btn-primary sm full" id="btn-open-recipe-picker">拉取配方</button>
               </div>
-              <div class="studio-lora-list" id="studio-lora-list"><div class="hint-text">尚未添加 LoRA，可点上方挑选或直接从 LoRA Manager 导入整套配方</div></div>
-            </div>
-
-            <div class="card studio-drawer" id="drawer-ratio" style="display:none;">
-              <div class="card-head"><div class="card-title">画幅与随机种子</div><button class="icon-btn sm" data-close-drawer="true">✕</button></div>
-              <div class="ratio-row" id="studio-ratio-row">
-                <button class="ratio-chip active" data-w="832" data-h="1216">竖图 2:3</button>
-                <button class="ratio-chip" data-w="1216" data-h="832">横图 3:2</button>
-                <button class="ratio-chip" data-w="1024" data-h="1024">方图 1:1</button>
-                <button class="ratio-chip" data-w="768" data-h="1344">壁纸 9:16</button>
+              <div class="studio-lora-list" id="studio-lora-list">
+                <div class="hint-text">尚未添加 LoRA，可点上方挑选或从 LoRA Manager 导入配方</div>
               </div>
-              <div class="field-group" style="margin-top:10px;"><label class="field-label">随机种子（留空每次随机）</label><input type="number" id="input-seed" class="input" placeholder="随机" /></div>
             </div>
 
-            <div class="card studio-drawer" id="drawer-oc" style="display:none;">
-              <div class="card-head">
-                <div class="card-title"><span class="step-dot oc">OC</span>挂载 OC 与穿搭（可选）</div>
-                <div class="head-inline-actions"><button class="text-btn" id="btn-quick-new-oc">+ 新建</button><button class="icon-btn sm" data-close-drawer="true">✕</button></div>
+            <div class="ins-section">
+              <div class="ins-row-head">
+                <span class="ins-label">挂载 OC（可选）</span>
+                <button class="text-btn" id="btn-quick-new-oc">+ 新建</button>
               </div>
               <div class="oc-strip no-bar" id="studio-oc-strip"></div>
               <div class="outfit-strip no-bar" id="studio-outfit-strip" style="display:none;"></div>
-              <div class="inline-toggle-row" id="nai-charref-row" style="display:none;"><label class="switch-label"><input type="checkbox" id="chk-nai-charref" /><span>启用该 OC 立绘作为 NAI 角色参考图</span></label></div>
+              <div class="inline-toggle-row" id="nai-charref-row" style="display:none;">
+                <label class="switch-label compact">
+                  <input type="checkbox" id="chk-nai-charref" />
+                  <span>启用 OC 立绘作为 NAI 角色参考图</span>
+                </label>
+              </div>
             </div>
 
-            <div class="card studio-drawer" id="drawer-ref" style="display:none;">
-              <div class="card-head">
-                <div class="card-title">参考图视觉反推（可选）</div>
-                <div class="head-inline-actions"><button class="text-btn" id="btn-clear-ref" style="display:none;">清空</button><button class="icon-btn sm" data-close-drawer="true">✕</button></div>
+            <div class="ins-section">
+              <div class="ins-row-head">
+                <span class="ins-label">参考图视觉反推（可选）</span>
+                <button class="text-btn" id="btn-clear-ref" style="display:none;">清空</button>
               </div>
               <input type="file" id="input-ref-file" accept="image/*" hidden />
-              <div class="ref-picker" id="ref-picker-box">
+              <div class="ref-picker compact-ref" id="ref-picker-box">
                 <div class="ref-empty" id="ref-empty-view">
-                  <div class="ref-empty-icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg></div>
-                  <div class="ref-empty-title">从相册选参考图，或去「图站」挑图</div>
-                  <div class="ref-empty-sub">提取构图与光影氛围，自动填入上方提示词</div>
+                  <div class="ref-empty-title" style="font-size:12px;">选参考图或从图站导入</div>
+                  <div class="ref-empty-sub" style="font-size:11px;">自动提取构图与光影填入提示词</div>
                 </div>
                 <div class="ref-preview" id="ref-preview-view" style="display:none;">
                   <img id="ref-preview-img" alt="参考图预览" />
                   <div class="ref-preview-side">
-                    <div class="ref-summary" id="ref-summary-text">已载入参考图，点击下方按钮即可提取画面标签</div>
-                    <label class="switch-label compact"><input type="checkbox" id="chk-keep-ref-outfit" /><span>连同参考图服装一起提取</span></label>
-                    <div class="ref-btn-row"><button class="btn-soft sm" id="btn-rechoose-ref">换一张</button><button class="btn-primary sm" id="btn-run-vision">开始反推</button></div>
+                    <div class="ref-summary" id="ref-summary-text">已载入参考图</div>
+                    <label class="switch-label compact">
+                      <input type="checkbox" id="chk-keep-ref-outfit" />
+                      <span>提取服装</span>
+                    </label>
+                    <div class="ref-btn-row">
+                      <button class="btn-soft sm" id="btn-rechoose-ref">换图</button>
+                      <button class="btn-primary sm" id="btn-run-vision">反推</button>
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
-            <div class="studio-dock-bar">
-              <button class="btn-generate" id="btn-generate"><span id="btn-generate-text">开始绘制</span></button>
+
+            <details class="comfy-params-fold ins-section">
+              <summary>高级参数与补充细节</summary>
+              <div class="field-group" style="margin-top:8px;">
+                <label class="field-label">补充细节 / LoRA 触发词</label>
+                <input type="text" id="input-extra-tags" class="input sm-in" placeholder="选填，将自动拼在正向词末尾" />
+              </div>
+              <div class="two-col">
+                <div class="field-group">
+                  <label class="field-label">随机种子</label>
+                  <input type="number" id="input-seed" class="input sm-in" placeholder="留空随机" />
+                </div>
+                <div class="field-group" id="ins-comfy-steps-wrap">
+                  <label class="field-label">步数</label>
+                  <input type="number" id="studio-comfy-steps" class="input sm-in" min="1" max="80" />
+                </div>
+              </div>
+              <div id="ins-comfy-extra-wrap">
+                <div class="two-col">
+                  <div class="field-group">
+                    <label class="field-label">CFG 引导</label>
+                    <input type="number" id="studio-comfy-cfg" class="input sm-in" step="0.5" min="1" max="20" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label">采样器</label>
+                    <select id="studio-comfy-sampler" class="input sm-in"></select>
+                  </div>
+                </div>
+                <div class="field-group">
+                  <label class="field-label">调度器</label>
+                  <select id="studio-comfy-scheduler" class="input sm-in"></select>
+                </div>
+              </div>
+            </details>
+
+            <div class="ins-section" style="border-bottom:none;">
+              <button class="btn-soft sm full" id="btn-result-again" style="display:none;">同参数再来一张</button>
             </div>
-          </div>
-        </div>
-      </section>
+          </aside>
+        </section>
 
       <!-- TAB 2: OC 档案库 -->
       <section class="tab-panel" id="tab-ocs">
@@ -254,27 +321,8 @@
         </div>
         <div class="gallery-grid" id="gallery-grid"></div>
       </section>
-    </main>
-
-    <!-- 底部 4-Tab 拇指导航 -->
-    <nav class="app-tabbar">
-      <button class="nav-item active" data-tab="studio">
-        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="M2 2l7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>
-        <span>创作</span>
-      </button>
-      <button class="nav-item" data-tab="ocs">
-        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-        <span>OC 档案</span>
-      </button>
-      <button class="nav-item" data-tab="sites">
-        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-        <span>图站</span>
-      </button>
-      <button class="nav-item" data-tab="gallery">
-        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
-        <span>画册</span>
-      </button>
-    </nav>
+      </main>
+    </div>
   </div>
 
   <!-- 弹窗：新建 / 编辑 OC -->
@@ -428,21 +476,37 @@
           <div class="field-group">
             <label class="field-label">使用的工作流</label>
             <div class="input-action-row">
-              <select id="set-comfy-workflow" class="input"><option value="builtin_sdxl">内置标准文生图工作流</option></select>
+              <select id="set-comfy-workflow" class="input">
+                <option value="builtin_sdxl">内置标准文生图工作流</option>
+              </select>
               <button class="btn-danger-soft sm" id="btn-delete-comfy-wf" style="display:none;">删除</button>
             </div>
           </div>
           <div class="field-group">
             <label class="field-label">底模选择（自动兼容扩散模型与传统底模）</label>
-            <select id="set-comfy-ckpt" class="input"><option value="">点上方「连接并同步」自动拉取底模列表</option></select>
+            <select id="set-comfy-ckpt" class="input">
+              <option value="">点上方「连接并同步」自动拉取底模列表</option>
+            </select>
           </div>
           <div class="two-col">
-            <div class="field-group"><label class="field-label">采样器</label><select id="set-comfy-sampler" class="input"></select></div>
-            <div class="field-group"><label class="field-label">调度器</label><select id="set-comfy-scheduler" class="input"></select></div>
+            <div class="field-group">
+              <label class="field-label">采样器</label>
+              <select id="set-comfy-sampler" class="input"></select>
+            </div>
+            <div class="field-group">
+              <label class="field-label">调度器</label>
+              <select id="set-comfy-scheduler" class="input"></select>
+            </div>
           </div>
           <div class="two-col">
-            <div class="field-group"><label class="field-label">采样步数</label><input type="number" id="set-comfy-steps" class="input" min="1" max="80" /></div>
-            <div class="field-group"><label class="field-label">CFG 引导</label><input type="number" id="set-comfy-cfg" class="input" step="0.5" min="1" max="20" /></div>
+            <div class="field-group">
+              <label class="field-label">采样步数</label>
+              <input type="number" id="set-comfy-steps" class="input" min="1" max="80" />
+            </div>
+            <div class="field-group">
+              <label class="field-label">CFG 引导</label>
+              <input type="number" id="set-comfy-cfg" class="input" step="0.5" min="1" max="20" />
+            </div>
           </div>
           <div class="field-group" style="margin-top:8px;">
             <input type="file" id="input-comfy-wf-file" accept=".json,application/json" hidden />
@@ -527,7 +591,10 @@
   <!-- 弹窗：LoRA Manager 挑选器 -->
   <div class="modal-backdrop" id="modal-lora-picker" style="display:none;">
     <div class="modal-sheet tall no-bar">
-      <div class="modal-head"><h3>挑选 LoRA</h3><button class="icon-btn sm" data-close="modal-lora-picker">✕</button></div>
+      <div class="modal-head">
+        <h3>挑选 LoRA</h3>
+        <button class="icon-btn sm" data-close="modal-lora-picker">✕</button>
+      </div>
       <div class="picker-toolbar">
         <div class="input-action-row">
           <input type="search" id="lora-search-input" class="input" placeholder="搜索 LoRA 名称、标签或触发词..." />
@@ -543,15 +610,22 @@
         </div>
         <div class="hint-text" id="lora-picker-status">正在读取本地 LoRA...</div>
       </div>
-      <div class="modal-body picker-scroll no-bar"><div class="lm-card-grid" id="lora-picker-grid"></div></div>
-      <div class="modal-foot"><button class="btn-primary full" data-close="modal-lora-picker">选好了</button></div>
+      <div class="modal-body picker-scroll no-bar">
+        <div class="lm-card-grid" id="lora-picker-grid"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-primary full" data-close="modal-lora-picker">选好了</button>
+      </div>
     </div>
   </div>
 
   <!-- 弹窗：LoRA Manager 配方库 -->
   <div class="modal-backdrop" id="modal-recipe-picker" style="display:none;">
     <div class="modal-sheet tall no-bar">
-      <div class="modal-head"><h3>LoRA Manager 配方库</h3><button class="icon-btn sm" data-close="modal-recipe-picker">✕</button></div>
+      <div class="modal-head">
+        <h3>LoRA Manager 配方库</h3>
+        <button class="icon-btn sm" data-close="modal-recipe-picker">✕</button>
+      </div>
       <div class="picker-toolbar">
         <div class="input-action-row">
           <input type="search" id="recipe-search-input" class="input" placeholder="搜索配方标题、底模或包含的 LoRA..." />
@@ -566,7 +640,47 @@
         </div>
         <div class="hint-text" id="recipe-picker-status">可一键「仅套用 LoRA」保留当前 OC，或「完整套用」</div>
       </div>
-      <div class="modal-body picker-scroll no-bar"><div class="recipe-list" id="recipe-picker-grid"></div></div>
+      <div class="modal-body picker-scroll no-bar">
+        <div class="recipe-list" id="recipe-picker-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：悬浮长文本提示词编辑器 -->
+  <div class="modal-backdrop" id="modal-prompt-editor" style="display:none;">
+    <div class="modal-sheet prompt-editor-sheet no-bar">
+      <div class="modal-head">
+        <div>
+          <h3>提示词编辑</h3>
+          <div class="hint-text" id="pm-char-count" style="margin-top:2px;">0 字符 · 支持自由滚动编辑长文本</div>
+        </div>
+        <button class="btn-soft sm" id="btn-pm-close">收起</button>
+      </div>
+      <div class="modal-body prompt-editor-body no-bar">
+        <div class="field-group" style="flex:1;display:flex;flex-direction:column;">
+          <label class="field-label">正向提示词（与底栏输入框实时同步）</label>
+          <textarea id="pm-pos-input" class="textarea prompt-editor-textarea no-bar" placeholder="在这里从容输入、粘贴和滚动编辑长段画面描述、镜头光影、氛围标签…"></textarea>
+        </div>
+        <div class="field-group">
+          <label class="field-label">补充细节 / LoRA 触发词（选填）</label>
+          <input type="text" id="pm-extra-input" class="input" placeholder="如：樱花飘落、电影感、逆光" />
+        </div>
+        <div class="field-group">
+          <label class="field-label">反向提示词（选填，覆盖默认避开项）</label>
+          <textarea id="pm-neg-input" class="textarea prompt-editor-neg no-bar" rows="2" placeholder="留空则使用默认画质保护词…"></textarea>
+        </div>
+        <div class="prompt-preview-box" id="prompt-preview-box" style="display:block;">
+          <div class="prompt-preview-label">实际发送给生图引擎的最终融合词预览：</div>
+          <div class="prompt-preview-text" id="prompt-preview-text"></div>
+        </div>
+      </div>
+      <div class="modal-foot prompt-editor-foot">
+        <button class="btn-soft sm" id="btn-pm-clear">清空正向</button>
+        <div class="head-inline-actions">
+          <button class="btn-soft sm" id="btn-pm-done">完成</button>
+          <button class="btn-primary sm" id="btn-pm-generate">直接绘制</button>
+        </div>
+      </div>
     </div>
   </div>
 
