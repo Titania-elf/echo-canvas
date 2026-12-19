@@ -51,6 +51,13 @@
           </svg>
           <span class="sb-label" id="topbar-status">白瓷画廊</span>
         </button>
+        <button class="sb-action-btn" id="btn-pc-power" title="电脑关机遥控" aria-label="电脑关机">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
+            <line x1="12" y1="2" x2="12" y2="12"></line>
+          </svg>
+          <span class="sb-label">电脑关机</span>
+        </button>
         <button class="sb-action-btn" id="btn-settings" title="接口与引擎设置" aria-label="设置">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"></circle>
@@ -971,6 +978,46 @@
         </div>
         <div class="pin-board-list" id="pin-board-list"></div>
         <p class="hint-text" style="margin-top:10px;">仅支持公开状态的画板，每次拉取最新一批作品。刷官方 Pinterest 时也可以直接点「分享」→「回声绘境」把单图送进反推。</p>
+      </div>
+    </div>
+  </div>
+
+    <!-- 电脑电源遥控弹窗 -->
+  <div class="modal-backdrop" id="modal-pc-power" style="display:none;">
+    <div class="modal-card sm">
+      <div class="modal-head">
+        <h3>电脑遥控</h3>
+        <button class="modal-close" data-close="modal-pc-power">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="pc-power-status" id="pc-power-status">正在读取电脑状态...</div>
+        <div class="pc-power-countdown" id="pc-power-countdown" style="display:none;"></div>
+
+        <div class="pc-power-group">
+          <div class="field-label">定时关机</div>
+          <div class="pc-power-grid">
+            <button type="button" class="btn-soft sm" data-power-action="shutdown_delay" data-power-min="15">15 分钟后</button>
+            <button type="button" class="btn-soft sm" data-power-action="shutdown_delay" data-power-min="30">30 分钟后</button>
+            <button type="button" class="btn-soft sm" data-power-action="shutdown_delay" data-power-min="60">1 小时后</button>
+          </div>
+        </div>
+
+        <div class="pc-power-group">
+          <div class="field-label">即时操作</div>
+          <div class="pc-power-row">
+            <button type="button" class="btn-soft sm" id="btn-power-sleep" style="flex:1;">进入睡眠</button>
+            <button type="button" class="btn-danger sm" id="btn-power-now" style="flex:1;">立即关机</button>
+          </div>
+          <div class="pc-power-confirm" id="pc-power-confirm" style="display:none;">
+            <span>确定要让电脑在 30 秒后关机吗？</span>
+            <div class="pc-power-row" style="margin-top:8px;">
+              <button type="button" class="btn-soft sm" id="btn-power-confirm-cancel" style="flex:1;">算了</button>
+              <button type="button" class="btn-danger sm" id="btn-power-confirm-ok" style="flex:1;">确认关机</button>
+            </div>
+          </div>
+        </div>
+
+        <button type="button" class="btn-primary full sm" id="btn-power-cancel" style="margin-top:12px;display:none;">取消定时关机</button>
       </div>
     </div>
   </div>

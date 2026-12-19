@@ -3525,3 +3525,44 @@ button {
   align-items: center;
   gap: 12px;
 }
+
+
+/* ==================== 电脑电源遥控弹窗 ==================== */
+.pc-power-status {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+.pc-power-countdown {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(224, 93, 132, 0.12);
+  border: 1px solid rgba(224, 93, 132, 0.3);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+  margin-bottom: 12px;
+}
+.pc-power-group {
+  margin-top: 12px;
+}
+.pc-power-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.pc-power-row {
+  display: flex;
+  gap: 8px;
+}
+.pc-power-confirm {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--text);
+  text-align: center;
+}

@@ -3238,6 +3238,129 @@ function bindEchoBridgeEvents() {
   });
 }
 
+/* ==================== 电脑电源遥控（通过回声之桥） ==================== */
+let pcPowerTargetAt = 0;
+let pcPowerTicker = null;
+
+function formatPowerCountdown(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h} 小时 ${m} 分 ${r} 秒`;
+  if (m > 0) return `${m} 分 ${r} 秒`;
+  return `${r} 秒`;
+}
+
+function renderPcPowerCountdown() {
+  const box = $('pc-power-countdown');
+  const cancelBtn = $('btn-power-cancel');
+  if (!box || !cancelBtn) return;
+  if (!pcPowerTargetAt || pcPowerTargetAt <= Date.now()) {
+    pcPowerTargetAt = 0;
+    box.style.display = 'none';
+    cancelBtn.style.display = 'none';
+    clearInterval(pcPowerTicker);
+    pcPowerTicker = null;
+    return;
+  }
+  const remain = Math.max(0, Math.round((pcPowerTargetAt - Date.now()) / 1000));
+  box.textContent = `倒计时关机中：还剩 ${formatPowerCountdown(remain)}`;
+  box.style.display = 'block';
+  cancelBtn.style.display = 'block';
+}
+
+function startPcPowerCountdown(ts) {
+  pcPowerTargetAt = ts ? Number(ts) : 0;
+  clearInterval(pcPowerTicker);
+  pcPowerTicker = null;
+  renderPcPowerCountdown();
+  if (pcPowerTargetAt > Date.now()) {
+    pcPowerTicker = setInterval(renderPcPowerCountdown, 1000);
+  }
+}
+
+async function refreshPcPowerStatus() {
+  const statusEl = $('pc-power-status');
+  const base = resolveBridgeCanvasBase(state.echoBridge?.url);
+  if (!base) {
+    if (statusEl) statusEl.textContent = '请先在「接口配置 → 回声之桥」填入链接';
+    startPcPowerCountdown(0);
+    return;
+  }
+  if (statusEl) statusEl.textContent = '正在连接电脑...';
+  try {
+    const res = await smartHttpJson({
+      url: `${base}/power`,
+      method: 'GET',
+      headers: BRIDGE_HEADERS,
+      timeoutMs: 8000,
+    });
+    if (res.supported === false) {
+      if (statusEl) statusEl.textContent = '当前回声之桥未运行在 Windows 电脑上，不支持关机遥控';
+    } else if (statusEl) {
+      statusEl.textContent = '电脑在线 · 可随时远程关机或睡眠';
+    }
+    startPcPowerCountdown(res.scheduledShutdownAt || 0);
+  } catch {
+    if (statusEl) statusEl.textContent = '暂时无法连上电脑，请确认回声之桥正在运行';
+    startPcPowerCountdown(0);
+  }
+}
+
+async function sendPcPowerAction(action, minutes) {
+  const base = resolveBridgeCanvasBase(state.echoBridge?.url);
+  if (!base) {
+    $('modal-pc-power').style.display = 'none';
+    openSettingsModal('bridge');
+    showToast('请先连接回声之桥');
+    return;
+  }
+  try {
+    const res = await smartHttpJson({
+      url: `${base}/power`,
+      method: 'POST',
+      headers: BRIDGE_HEADERS,
+      body: minutes ? { action, minutes } : { action },
+      timeoutMs: 10000,
+    });
+    startPcPowerCountdown(res.scheduledShutdownAt || 0);
+    if ($('pc-power-confirm')) $('pc-power-confirm').style.display = 'none';
+    showToast(res.message || '指令已发送', 3200);
+  } catch (err) {
+    showToast(err.message || '操作失败，请检查回声之桥连接', 3400);
+  }
+}
+
+function openPcPowerModal() {
+  if ($('pc-power-confirm')) $('pc-power-confirm').style.display = 'none';
+  $('modal-pc-power').style.display = 'flex';
+  refreshPcPowerStatus();
+}
+
+function bindPcPowerEvents() {
+  $('btn-pc-power')?.addEventListener('click', () => openPcPowerModal());
+
+  document.querySelectorAll('[data-power-action="shutdown_delay"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mins = Number(btn.dataset.powerMin) || 30;
+      sendPcPowerAction('shutdown_delay', mins);
+    });
+  });
+
+  $('btn-power-sleep')?.addEventListener('click', () => sendPcPowerAction('sleep'));
+  $('btn-power-now')?.addEventListener('click', () => {
+    const box = $('pc-power-confirm');
+    if (box) box.style.display = 'block';
+  });
+  $('btn-power-confirm-cancel')?.addEventListener('click', () => {
+    const box = $('pc-power-confirm');
+    if (box) box.style.display = 'none';
+  });
+  $('btn-power-confirm-ok')?.addEventListener('click', () => sendPcPowerAction('shutdown_now'));
+  $('btn-power-cancel')?.addEventListener('click', () => sendPcPowerAction('cancel'));
+}
+
 async function init() {
   const savedTheme = await db.getSetting('theme', 'light');
   const savedEngine = await db.getSetting('activeEngine', 'nai');
@@ -3288,6 +3411,7 @@ async function init() {
   renderWorkshopMessages();
   bindQuickShareAndPinterestEvents();
   bindEchoBridgeEvents();
+  bindPcPowerEvents();
   startEchoBridgePolling();
   if (state.echoBridge?.url) { syncToEchoBridge({ silent: true }).then((ok) => { if (ok) pollEchoBridge(); }); }
   onIncomingShare((payload) => handleIncomingSharePayload(payload));
