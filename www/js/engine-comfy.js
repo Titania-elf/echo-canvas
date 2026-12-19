@@ -200,9 +200,34 @@ export function buildDefaultComfyWorkflow({ checkpoint, selectedLoras = [], posi
   return graph;
 }
 
+export function normalizeComfyApiWorkflow(jsonText) {
+  let parsed;
+  try { parsed = JSON.parse(jsonText); } catch {
+    throw new Error('工作流文件不是有效的 JSON，请在 ComfyUI 中使用「工作流 → 导出 (API)」');
+  }
+  if (parsed && typeof parsed === 'object' && parsed.prompt && typeof parsed.prompt === 'object' && !Array.isArray(parsed.prompt)) {
+    parsed = parsed.prompt;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('工作流格式无效，请在 ComfyUI 中使用「工作流 → 导出 (API)」');
+  }
+  if (Array.isArray(parsed.nodes) || Array.isArray(parsed.links) || 'last_node_id' in parsed) {
+    throw new Error('这是 ComfyUI 普通画布工作流，不是 API 格式！请在电脑 ComfyUI 左上角点「工作流 → 导出 (API)」（没看到的话先在 ComfyUI 设置里打开开发者模式），再重新导入');
+  }
+  const clean = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    if (v && typeof v === 'object' && !Array.isArray(v) && typeof v.class_type === 'string' && v.inputs && typeof v.inputs === 'object') {
+      clean[k] = v;
+    }
+  }
+  if (!Object.keys(clean).length) {
+    throw new Error('未在工作流中找到有效节点，请确认是通过 ComfyUI「导出 (API)」生成的 JSON 文件');
+  }
+  return clean;
+}
+
 function injectCustomWorkflow(jsonText, params) {
-  let workflow;
-  try { workflow = JSON.parse(jsonText); } catch { throw new Error('自定义 ComfyUI 工作流 JSON 格式有误，请在 ComfyUI 中使用「导出 (API 格式)」'); }
+  let workflow = normalizeComfyApiWorkflow(jsonText);
   const loraSyntax = formatLoraManagerSyntax(params.selectedLoras || []);
   const serialized = JSON.stringify(workflow);
   const hasPlaceholder = ['{{positive}}', '{{negative}}', '{{loras}}', '{{checkpoint}}', '{{model}}'].some((t) => serialized.includes(t));
@@ -227,12 +252,12 @@ function injectCustomWorkflow(jsonText, params) {
     for (const node of nodes) {
       const ct = String(node.class_type || '');
       if (!node.inputs) continue;
-      if (/UNETLoader|DiffusionModelLoader|Anima.*Loader|LoadDiffusionModel/i.test(ct)) {
-        if (params.baseModelType !== 'checkpoint' || !nodes.some((x) => /CheckpointLoader/i.test(x.class_type || ''))) {
+      if (/UNET\s*Loader|DiffusionModelLoader|Anima.*Loader|LoadDiffusionModel/i.test(ct)) {
+        if (params.baseModelType !== 'checkpoint' || !nodes.some((x) => /Checkpoint\s*Loader/i.test(x.class_type || ''))) {
           if ('unet_name' in node.inputs) node.inputs.unet_name = params.baseModel;
           else if ('model_name' in node.inputs) node.inputs.model_name = params.baseModel;
         }
-      } else if (/CheckpointLoader/i.test(ct)) {
+      } else if (/Checkpoint\s*Loader/i.test(ct)) {
         if (params.baseModelType !== 'diffusion' || !nodes.some((x) => /UNETLoader|DiffusionModelLoader/i.test(x.class_type || ''))) {
           if ('ckpt_name' in node.inputs) node.inputs.ckpt_name = params.baseModel;
         }
@@ -245,6 +270,7 @@ function injectCustomWorkflow(jsonText, params) {
     if (lmNodes.length > 0 && lmNodes[0].inputs) {
       const target = lmNodes[0];
       if ('text' in target.inputs) target.inputs.text = loraSyntax;
+      if ('lora_syntax' in target.inputs) target.inputs.lora_syntax = loraSyntax;
       if ('loras' in target.inputs) {
         const entries = activeLoras.map((l) => ({ name: stripExt(l.fileName || l.rawFileName || l.name), strength: Number(l.strength ?? 0.8), clipStrength: Number(l.clipStrength ?? l.strength ?? 0.8), active: true, expanded: false }));
         if (target.inputs.loras && typeof target.inputs.loras === 'object' && '__value__' in target.inputs.loras) target.inputs.loras.__value__ = entries;

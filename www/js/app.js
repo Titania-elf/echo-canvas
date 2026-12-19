@@ -2,7 +2,7 @@ import { db, DEFAULT_SETTINGS } from './db.js';
 import { compressImageFile, saveImageToSystemGallery, isNativeAndroid } from './native-bridge.js';
 import { reversePromptImage, fetchVisionModels } from './vision.js';
 import { generateWithNAI } from './engine-nai.js';
-import { generateWithComfyUI, syncComfyEnvironment, fetchComfyLoras, fetchLoraManagerRecipes } from './engine-comfy.js';
+import { generateWithComfyUI, syncComfyEnvironment, fetchComfyLoras, fetchLoraManagerRecipes, normalizeComfyApiWorkflow } from './engine-comfy.js';
 import {
   fetchDanbooruPosts,
   fetchPixivArtworks,
@@ -1281,18 +1281,18 @@ function bindEvents() {
     if (!file) return;
     try {
       const text = await file.text();
-      JSON.parse(text);
+      const normalized = normalizeComfyApiWorkflow(text);
       const saved = await db.saveWorkflow({
         name: file.name.replace(/\.json$/i, ''),
-        jsonText: text,
+        jsonText: JSON.stringify(normalized),
       });
       state.workflows = await db.listWorkflows();
       state.settings.comfy.workflowId = saved.id;
       await persistComfySettings();
       renderWorkflowSelect();
       showToast(`已导入并切换到工作流「${saved.name}」`);
-    } catch {
-      showToast('导入失败：请选择 ComfyUI 导出的有效 API JSON 文件');
+    } catch (err) {
+      showToast(err?.message || '导入失败：请选择 ComfyUI 导出的有效 API JSON 文件', 5200);
     }
     e.target.value = '';
   });
