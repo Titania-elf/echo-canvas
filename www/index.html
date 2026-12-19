@@ -133,14 +133,21 @@
 
             <div class="ins-section">
               <div class="ins-row-head">
-                <span class="ins-label">画幅比例</span>
-                <span class="ins-hint" id="ins-ratio-hint">2:3</span>
+                <span class="ins-label">画布尺寸</span>
+                <span class="ins-hint" id="ins-ratio-hint">竖图 · 13:19</span>
               </div>
-              <div class="ratio-row compact-ratios" id="studio-ratio-row">
-                <button class="ratio-chip active" data-w="832" data-h="1216">2:3</button>
-                <button class="ratio-chip" data-w="1216" data-h="832">3:2</button>
-                <button class="ratio-chip" data-w="1024" data-h="1024">1:1</button>
-                <button class="ratio-chip" data-w="768" data-h="1344">9:16</button>
+              <div class="size-control-row" id="studio-size-row">
+                <label class="size-input-wrap" for="input-size-width">
+                  <span class="size-axis">宽</span>
+                  <input type="number" id="input-size-width" class="size-num-input" min="64" max="4096" step="64" inputmode="numeric" value="832" aria-label="画布宽度" />
+                </label>
+                <button type="button" class="size-swap-btn" id="btn-swap-size" title="一键对调宽高" aria-label="一键对调宽高">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3l4 4-4 4"/><path d="M20 7H4"/><path d="M8 21l-4-4 4-4"/><path d="M4 17h16"/></svg>
+                </button>
+                <label class="size-input-wrap" for="input-size-height">
+                  <span class="size-axis">高</span>
+                  <input type="number" id="input-size-height" class="size-num-input" min="64" max="4096" step="64" inputmode="numeric" value="1216" aria-label="画布高度" />
+                </label>
               </div>
             </div>
 

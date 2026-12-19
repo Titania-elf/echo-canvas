@@ -30,8 +30,10 @@ export async function generateWithNAI({
 
   const model = naiConfig.model || 'nai-diffusion-4-5-full';
   const isV4 = model.startsWith('nai-diffusion-4');
-  const width = Number(naiConfig.width) || 832;
-  const height = Number(naiConfig.height) || 1216;
+  const rawWidth = Number(naiConfig.width) || 832;
+  const rawHeight = Number(naiConfig.height) || 1216;
+  const width = Math.min(4096, Math.max(64, Math.round(rawWidth / 64) * 64));
+  const height = Math.min(4096, Math.max(64, Math.round(rawHeight / 64) * 64));
   const steps = Math.min(50, Math.max(1, Number(naiConfig.steps) || 28));
   const scale = Number(naiConfig.scale) || 5.5;
   const sampler = naiConfig.sampler || 'k_euler_ancestral';

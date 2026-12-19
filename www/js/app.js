@@ -977,12 +977,12 @@ async function handleRunVision() {
     $('ref-summary-text').textContent = res.summaryZh;
 
     const ratioMap = {
-      portrait: ['832', '1216'],
-      landscape: ['1216', '832'],
-      square: ['1024', '1024'],
+      portrait: [832, 1216],
+      landscape: [1216, 832],
+      square: [1024, 1024],
     };
     const pair = ratioMap[res.suggestedRatio];
-    if (pair) selectRatio(pair[0], pair[1]);
+    if (pair) setCanvasSize(pair[0], pair[1]);
 
     updatePromptPreview();
     showToast('反推完成，已自动填入场景标签');
@@ -995,23 +995,76 @@ async function handleRunVision() {
   }
 }
 
-function selectRatio(w, h) {
-  state.settings.nai.width = Number(w);
-  state.settings.nai.height = Number(h);
-  state.settings.comfy.width = Number(w);
-  state.settings.comfy.height = Number(h);
-  document.querySelectorAll('.ratio-chip').forEach((c) => {
-    c.classList.toggle('active', c.dataset.w === String(w) && c.dataset.h === String(h));
-  });
-  const hint = $('ins-ratio-hint');
-  if (hint) {
-    const ratioMap = { '832x1216': '2:3', '1216x832': '3:2', '1024x1024': '1:1', '768x1344': '9:16' };
-    hint.textContent = ratioMap[`${w}x${h}`] || `${w}×${h}`;
+const MIN_CANVAS_SIZE = 64;
+const MAX_CANVAS_SIZE = 4096;
+
+function clampCanvasDim(val, fallback) {
+  const num = Math.round(Number(val));
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  return Math.min(MAX_CANVAS_SIZE, Math.max(MIN_CANVAS_SIZE, num));
+}
+
+function formatCanvasSizeHint(w, h) {
+  if (!w || !h) return '';
+  const gcd = (a, b) => (b === 0 ? a : gcd(b, a % b));
+  const d = gcd(w, h);
+  const rw = Math.round(w / d);
+  const rh = Math.round(h / d);
+  const orientation = w === h ? '方图' : w > h ? '横图' : '竖图';
+  if (rw <= 21 && rh <= 21) return `${orientation} · ${rw}:${rh}`;
+  const ratio = w >= h
+    ? (w / h).toFixed(2).replace(/\.?0+$/, '')
+    : (h / w).toFixed(2).replace(/\.?0+$/, '');
+  return w >= h ? `${orientation} · ${ratio}:1` : `${orientation} · 1:${ratio}`;
+}
+
+function persistCanvasSize() {
+  return Promise.all([
+    db.setSetting('nai', state.settings.nai).catch(() => {}),
+    db.setSetting('comfy', state.settings.comfy).catch(() => {}),
+  ]);
+}
+
+function setCanvasSize(w, h, { persist = true, syncInputs = true } = {}) {
+  const fallbackW = clampCanvasDim(state.settings.nai.width, 832);
+  const fallbackH = clampCanvasDim(state.settings.nai.height, 1216);
+  const width = clampCanvasDim(w, fallbackW);
+  const height = clampCanvasDim(h, fallbackH);
+
+  state.settings.nai.width = width;
+  state.settings.nai.height = height;
+  state.settings.comfy.width = width;
+  state.settings.comfy.height = height;
+
+  if (syncInputs) {
+    const wInput = $('input-size-width');
+    const hInput = $('input-size-height');
+    if (wInput) wInput.value = String(width);
+    if (hInput) hInput.value = String(height);
   }
+  const hint = $('ins-ratio-hint');
+  if (hint) hint.textContent = formatCanvasSizeHint(width, height);
+  if (persist) persistCanvasSize();
+  return { width, height };
+}
+
+function syncCanvasSizeFromInputs({ persist = true } = {}) {
+  const wVal = $('input-size-width')?.value;
+  const hVal = $('input-size-height')?.value;
+  return setCanvasSize(wVal, hVal, { persist, syncInputs: true });
+}
+
+function swapCanvasSize() {
+  const curW = clampCanvasDim($('input-size-width')?.value, state.settings.nai.width || 832);
+  const curH = clampCanvasDim($('input-size-height')?.value, state.settings.nai.height || 1216);
+  const swapBtn = $('btn-swap-size');
+  if (swapBtn) swapBtn.classList.toggle('swapped');
+  setCanvasSize(curH, curW, { persist: true, syncInputs: true });
 }
 
 async function handleGenerate() {
   if (state.isGenerating) return;
+  syncCanvasSizeFromInputs({ persist: true });
   const { positive, negative } = assemblePrompts();
   if (!positive.trim()) {
     showToast('请先选择 OC 或填写画面场景描述');
@@ -1149,9 +1202,33 @@ function bindEvents() {
     });
   });
 
-  document.querySelectorAll('.ratio-chip').forEach((chip) => {
-    chip.addEventListener('click', () => selectRatio(chip.dataset.w, chip.dataset.h));
+  const handleSizeInput = () => {
+    const rawW = Math.round(Number($('input-size-width')?.value));
+    const rawH = Math.round(Number($('input-size-height')?.value));
+    const nextW = Number.isFinite(rawW) && rawW >= MIN_CANVAS_SIZE && rawW <= MAX_CANVAS_SIZE
+      ? rawW
+      : state.settings.nai.width;
+    const nextH = Number.isFinite(rawH) && rawH >= MIN_CANVAS_SIZE && rawH <= MAX_CANVAS_SIZE
+      ? rawH
+      : state.settings.nai.height;
+    setCanvasSize(nextW, nextH, { persist: false, syncInputs: false });
+  };
+  const handleSizeCommit = () => syncCanvasSizeFromInputs({ persist: true });
+  ['input-size-width', 'input-size-height'].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener('input', handleSizeInput);
+    el.addEventListener('change', handleSizeCommit);
+    el.addEventListener('blur', handleSizeCommit);
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        handleSizeCommit();
+        el.blur();
+      }
+    });
   });
+  $('btn-swap-size')?.addEventListener('click', swapCanvasSize);
 
   $('btn-expand-prompt')?.addEventListener('click', openPromptEditor);
   $('btn-pm-close')?.addEventListener('click', closePromptEditor);
@@ -1495,7 +1572,7 @@ function bindEvents() {
     }
     $('input-scene-tags').value = art.scenePrompt || '';
     $('input-seed').value = art.seed || '';
-    selectRatio(art.width || 832, art.height || 1216);
+    setCanvasSize(art.width || 832, art.height || 1216);
     renderStudioOCs();
     updateEngineUI();
     $('modal-viewer').style.display = 'none';
@@ -1539,6 +1616,8 @@ async function init() {
 
   applyTheme(savedTheme);
   setSidebarCollapsed(savedSidebarCollapsed);
+  const initSizeCfg = state.activeEngine === 'comfy' ? state.settings.comfy : state.settings.nai;
+  setCanvasSize(initSizeCfg.width || 832, initSizeCfg.height || 1216, { persist: false, syncInputs: true });
   bindEvents();
   renderStudioOCs();
   renderOCLibrary();

@@ -307,8 +307,8 @@ function injectCustomWorkflow(jsonText, params) {
 export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = '', positivePrompt, negativePrompt, seed, onProgress = () => {} }) {
   const host = normalizeHost(comfyConfig.serverUrl);
   if (!host) throw new Error('请先在右上角「设置」中填写本地 ComfyUI 地址');
-  const width = Number(comfyConfig.width) || 832;
-  const height = Number(comfyConfig.height) || 1216;
+  const width = Math.min(4096, Math.max(64, Math.round(Number(comfyConfig.width) || 832)));
+  const height = Math.min(4096, Math.max(64, Math.round(Number(comfyConfig.height) || 1216)));
   const steps = Math.min(80, Math.max(1, Number(comfyConfig.steps) || 26));
   const cfg = Number(comfyConfig.cfg) || 6.5;
   const finalSeed = seed && Number(seed) > 0 ? Number(seed) : Math.floor(Math.random() * 2147483647);
