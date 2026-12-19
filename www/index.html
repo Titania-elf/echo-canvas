@@ -260,62 +260,52 @@
         <div class="oc-grid" id="oc-library-grid"></div>
       </section>
 
-      <!-- TAB 3: 图站（第二阶段完整版：Danbooru & Pixiv） -->
+      <!-- TAB 3: 图站（画廊式浏览：Danbooru & Pixiv） -->
       <section class="tab-panel" id="tab-sites">
-        <div class="site-header-bar">
-          <div class="segmented" role="tablist">
-            <button class="seg-btn active" data-site="danbooru">Danbooru</button>
-            <button class="seg-btn" data-site="pixiv">Pixiv (P站)</button>
-          </div>
-          <button class="status-pill" id="btn-site-settings">图站配置</button>
-        </div>
-
-        <!-- 搜索栏 -->
-        <div class="card site-search-card">
-          <div class="input-action-row">
-            <input type="text" id="input-site-query" class="input" placeholder="输入英文标签，如 scenery sunset 或 cherry_blossoms" />
-            <button class="btn-primary sm" id="btn-site-search">搜索</button>
-          </div>
-
-          <!-- Danbooru 快捷灵感词 + 分级 -->
-          <div id="danbooru-controls" class="site-subcontrols">
-            <div class="chip-strip no-bar" id="danbooru-quick-chips">
-              <button class="chip active" data-q="">每日精选</button>
-              <button class="chip" data-q="scenery lighting">光影氛围</button>
-              <button class="chip" data-q="cherry_blossoms">樱花和风</button>
-              <button class="chip" data-q="night_sky stars">星夜霓虹</button>
-              <button class="chip" data-q="indoors window sunlight">午后窗景</button>
-              <button class="chip" data-q="rain umbrella">雨夜情绪</button>
+        <div class="site-browser-bar" id="site-browser-bar">
+          <div class="site-top-row" id="site-top-row">
+            <div class="site-switcher" role="tablist">
+              <button class="site-tab active" data-site="danbooru" role="tab">Danbooru</button>
+              <button class="site-tab" data-site="pixiv" role="tab">Pixiv</button>
             </div>
-            <div class="rating-row">
-              <span class="field-label" style="margin:0;">内容分级：</span>
-              <div class="rating-pills">
-                <button class="mini-pill active" data-rating="general">全年龄</button>
-                <button class="mini-pill" data-rating="sensitive">含微露</button>
-                <button class="mini-pill" data-rating="all">全部</button>
-              </div>
+            <div class="site-search-wrap">
+              <svg class="site-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input type="search" id="input-site-query" enterkeyhint="search" class="site-search-input" placeholder="搜标签，如 scenery sunset" autocomplete="off" />
+              <button class="site-search-clear" id="btn-site-clear" type="button" title="清空" style="display:none;">✕</button>
             </div>
+            <button class="site-icon-btn" id="btn-site-settings" type="button" title="图站配置" aria-label="图站配置">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            </button>
           </div>
 
-          <!-- Pixiv 榜单 / 搜索 / PID 模式 -->
-          <div id="pixiv-controls" class="site-subcontrols" style="display:none;">
-            <div class="chip-strip no-bar" id="pixiv-mode-chips">
-              <button class="chip active" data-pmode="daily">日榜</button>
-              <button class="chip" data-pmode="weekly">周榜</button>
-              <button class="chip" data-pmode="monthly">月榜</button>
-              <button class="chip" data-pmode="search">关键词搜索</button>
-              <button class="chip" data-pmode="pid">作品 PID 查找</button>
+          <div class="site-toolbar">
+            <div class="site-sort-anchor">
+              <button class="site-tool-btn" id="btn-site-sort" type="button">
+                <span id="site-sort-label">热门趋势</span>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+              <div class="site-sort-popover" id="site-sort-menu" style="display:none;"></div>
             </div>
-            <div class="hint-text" id="pixiv-env-hint">
-              支持直接浏览榜单、搜索与输入 PID，点开作品可一键送去反推或提取标签。
+
+            <div class="site-toolbar-right">
+              <button class="site-tool-btn" id="btn-site-filter" type="button">
+                <span class="site-filter-dot" id="site-filter-dot" style="display:none;"></span>
+                <span id="site-filter-label">筛选</span>
+              </button>
+              <button class="site-layout-btn" id="btn-site-layout" type="button" title="切换画廊视图" aria-label="切换画廊视图">
+                <svg id="site-layout-icon-masonry" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="11" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="18" width="7" height="3" rx="1.2"/></svg>
+                <svg id="site-layout-icon-compact" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="display:none;"><rect x="3" y="3" width="5" height="5" rx="1"/><rect x="9.5" y="3" width="5" height="5" rx="1"/><rect x="16" y="3" width="5" height="5" rx="1"/><rect x="3" y="9.5" width="5" height="5" rx="1"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><rect x="16" y="9.5" width="5" height="5" rx="1"/><rect x="3" y="16" width="5" height="5" rx="1"/><rect x="9.5" y="16" width="5" height="5" rx="1"/><rect x="16" y="16" width="5" height="5" rx="1"/></svg>
+              </button>
             </div>
           </div>
         </div>
 
-        <!-- 图站瀑布网格 -->
+        <div class="site-env-banner" id="pixiv-env-hint" style="display:none;">
+          P站接口在浏览器网页端受跨域限制，在安卓 APP 内可直接原生浏览榜单与原图。
+        </div>
         <div class="site-status-bar" id="site-status-bar" style="display:none;"></div>
-        <div class="gallery-grid" id="site-results-grid"></div>
-        <button class="btn-soft full" id="btn-site-more" style="display:none;">加载下一页</button>
+        <div class="site-gallery-stage" id="site-results-grid"></div>
+        <button class="btn-soft full site-load-more" id="btn-site-more" style="display:none;">加载下一页</button>
       </section>
 
       <!-- TAB 4: 本地画册 -->
@@ -551,6 +541,55 @@
     </div>
   </div>
 
+  <!-- 弹窗：图站筛选抽屉 -->
+  <div class="modal-backdrop" id="modal-site-filter" style="display:none;">
+    <div class="modal-sheet site-filter-sheet no-bar">
+      <div class="modal-head">
+        <h3>筛选条件</h3>
+        <button class="icon-btn sm" data-close="modal-site-filter">✕</button>
+      </div>
+      <div class="modal-body site-filter-body">
+        <div class="sf-group">
+          <div class="sf-label">画幅方向</div>
+          <div class="sf-options cols-4" id="sf-orientation-group">
+            <button type="button" class="sf-opt active" data-val="all">不限</button>
+            <button type="button" class="sf-opt" data-val="portrait">竖图</button>
+            <button type="button" class="sf-opt" data-val="landscape">横图</button>
+            <button type="button" class="sf-opt" data-val="square">方图</button>
+          </div>
+        </div>
+
+        <div class="sf-group">
+          <div class="sf-label">内容分级</div>
+          <div class="sf-options cols-3" id="sf-rating-group"></div>
+        </div>
+
+        <div class="sf-group">
+          <div class="sf-label">热度门槛</div>
+          <div class="sf-options cols-3" id="sf-score-group">
+            <button type="button" class="sf-opt active" data-val="0">不限</button>
+            <button type="button" class="sf-opt" data-val="50">50+ 精选</button>
+            <button type="button" class="sf-opt" data-val="200">200+ 高人气</button>
+          </div>
+        </div>
+
+        <div class="sf-toggle-row">
+          <div>
+            <div class="sf-toggle-title">过滤多格漫画与动图</div>
+            <div class="sf-toggle-sub">聚焦单幅插画，更方便找构图与光影参考</div>
+          </div>
+          <label class="sf-switch">
+            <input type="checkbox" id="sf-exclude-comic" />
+            <span class="sf-switch-track"></span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-foot site-detail-foot">
+        <button class="btn-soft" id="btn-sf-reset" type="button">重置</button>
+        <button class="btn-primary" id="btn-sf-apply" type="button">应用筛选</button>
+      </div>
+    </div>
+  </div>
   <!-- 弹窗：图站作品详情（一键送去反推 / 提取纯场景词 / 存图） -->
   <div class="modal-backdrop" id="modal-site-detail" style="display:none;">
     <div class="modal-sheet viewer-sheet no-bar">

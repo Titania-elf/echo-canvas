@@ -30,8 +30,17 @@ const state = {
 
   // Phase 2: Sites state
   activeSite: 'danbooru',
+  danbooruSort: 'rank',
   danbooruRating: 'general',
-  pixivMode: 'daily',
+  pixivRankMode: 'daily',
+  pixivSearchSort: 'date_d',
+  pixivRating: 'general',
+  siteOrientation: 'all',
+  siteMinScore: 0,
+  siteExcludeComic: false,
+  siteLayout: 'masonry',
+  siteDraftFilter: null,
+  siteLastScrollTop: 0,
   sitePage: 1,
   siteItems: [],
   siteLoadedOnce: false,
@@ -389,32 +398,130 @@ function openOcModal(ocId = null) {
 }
 
 /* ==================== Phase 2：图站浏览（Danbooru & Pixiv） ==================== */
-function updateSiteTabUI() {
-  document.querySelectorAll('.site-header-bar .seg-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.site === state.activeSite);
-  });
+const DANBOORU_SORT_OPTIONS = [
+  { id: 'rank', label: '热门趋势' },
+  { id: 'newest', label: '最新发布' },
+  { id: 'score', label: '最高评分' },
+  { id: 'favcount', label: '最多收藏' },
+  { id: 'random', label: '随机漫游' },
+];
+const PIXIV_RANK_OPTIONS = [
+  { id: 'daily', label: '日榜' },
+  { id: 'weekly', label: '周榜' },
+  { id: 'monthly', label: '月榜' },
+  { id: 'rookie', label: '新人榜' },
+];
+const PIXIV_SEARCH_SORT_OPTIONS = [
+  { id: 'date_d', label: '最新优先' },
+  { id: 'popular_d', label: '热度优先' },
+];
 
-  const isDan = state.activeSite === 'danbooru';
-  $('danbooru-controls').style.display = isDan ? 'flex' : 'none';
-  $('pixiv-controls').style.display = isDan ? 'none' : 'flex';
-  $('input-site-query').placeholder = isDan
-    ? '输入英文标签，如 scenery sunset 或 cherry_blossoms'
-    : state.pixivMode === 'pid'
-      ? '输入 P站作品 PID（纯数字）或作品网址'
-      : '输入关键词搜 P站，或直接点下方日榜 / 周榜';
-
-  if (!isDan && !isNativeAndroid()) {
-    $('pixiv-env-hint').textContent = '提示：P站接口在浏览器网页端会受跨域限制，装好新版安卓 APP 后即可直接原生畅览 P站榜单与原图。';
-  }
+function getSiteSortContext() {
+  const query = $('input-site-query')?.value.trim() || '';
+  if (state.activeSite === 'danbooru') return { options: DANBOORU_SORT_OPTIONS, current: state.danbooruSort, kind: 'danbooru' };
+  if (query) return { options: PIXIV_SEARCH_SORT_OPTIONS, current: state.pixivSearchSort, kind: 'pixiv-search' };
+  return { options: PIXIV_RANK_OPTIONS, current: state.pixivRankMode, kind: 'pixiv-rank' };
 }
 
+function getActiveFilterSummary() {
+  const parts = [];
+  const orientMap = { portrait: '竖图', landscape: '横图', square: '方图' };
+  if (state.siteOrientation !== 'all') parts.push(orientMap[state.siteOrientation]);
+  const rating = state.activeSite === 'danbooru' ? state.danbooruRating : state.pixivRating;
+  if (rating !== 'general') parts.push({ sensitive: '含微露', r18: 'R-18', all: '全分级' }[rating] || rating);
+  if (state.siteMinScore > 0) parts.push(`${state.siteMinScore}+`);
+  if (state.siteExcludeComic) parts.push('纯插画');
+  return parts;
+}
+
+function updateSiteTabUI() {
+  document.querySelectorAll('.site-switcher .site-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.site === state.activeSite);
+  });
+  const isDan = state.activeSite === 'danbooru';
+  const input = $('input-site-query');
+  if (input) input.placeholder = isDan ? '搜标签，如 scenery sunset' : '搜关键词，或直接贴作品 PID / 链接';
+  const clearBtn = $('btn-site-clear');
+  if (clearBtn && input) clearBtn.style.display = input.value.trim() ? 'grid' : 'none';
+
+  const sortCtx = getSiteSortContext();
+  const activeSort = sortCtx.options.find((o) => o.id === sortCtx.current) || sortCtx.options[0];
+  if ($('site-sort-label')) $('site-sort-label').textContent = activeSort.label;
+
+  const filterParts = getActiveFilterSummary();
+  if ($('site-filter-dot')) $('site-filter-dot').style.display = filterParts.length ? 'inline-block' : 'none';
+  if ($('site-filter-label')) {
+    $('site-filter-label').textContent = filterParts.length
+      ? (filterParts.length === 1 ? `筛选 · ${filterParts[0]}` : `筛选 · ${filterParts.length}`)
+      : '筛选';
+  }
+  if ($('btn-site-filter')) $('btn-site-filter').classList.toggle('active', filterParts.length > 0);
+
+  const isCompact = state.siteLayout === 'compact';
+  if ($('site-layout-icon-masonry')) $('site-layout-icon-masonry').style.display = isCompact ? 'none' : 'block';
+  if ($('site-layout-icon-compact')) $('site-layout-icon-compact').style.display = isCompact ? 'block' : 'none';
+  if ($('pixiv-env-hint')) $('pixiv-env-hint').style.display = !isDan && !isNativeAndroid() && !state.settings.sites?.pixivApiProxy ? 'block' : 'none';
+}
+
+function renderSiteSortMenu() {
+  const menu = $('site-sort-menu');
+  if (!menu) return;
+  const ctx = getSiteSortContext();
+  menu.innerHTML = ctx.options.map((opt) =>
+    `<button type="button" class="site-sort-item ${opt.id === ctx.current ? 'active' : ''}" data-sort-id="${opt.id}"><span>${escapeHtml(opt.label)}</span>${opt.id === ctx.current ? '<span>✓</span>' : ''}</button>`
+  ).join('');
+  menu.querySelectorAll('.site-sort-item').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const val = btn.dataset.sortId;
+      if (ctx.kind === 'danbooru') state.danbooruSort = val;
+      else if (ctx.kind === 'pixiv-search') state.pixivSearchSort = val;
+      else state.pixivRankMode = val;
+      menu.style.display = 'none';
+      updateSiteTabUI();
+      loadSitePosts(true);
+    });
+  });
+}
+
+function syncFilterSheetControls() {
+  const d = state.siteDraftFilter;
+  if (!d) return;
+  $('sf-orientation-group').querySelectorAll('.sf-opt').forEach((b) => b.classList.toggle('active', b.dataset.val === d.orientation));
+  $('sf-rating-group').querySelectorAll('.sf-opt').forEach((b) => b.classList.toggle('active', b.dataset.val === d.rating));
+  $('sf-score-group').querySelectorAll('.sf-opt').forEach((b) => b.classList.toggle('active', Number(b.dataset.val) === Number(d.minScore)));
+  $('sf-exclude-comic').checked = Boolean(d.excludeComic);
+}
+
+function openSiteFilterSheet() {
+  const isDan = state.activeSite === 'danbooru';
+  state.siteDraftFilter = {
+    orientation: state.siteOrientation,
+    rating: isDan ? state.danbooruRating : state.pixivRating,
+    minScore: state.siteMinScore,
+    excludeComic: state.siteExcludeComic,
+  };
+  const ratingGroup = $('sf-rating-group');
+  const opts = isDan
+    ? [{ val: 'general', label: '全年龄' }, { val: 'sensitive', label: '含微露' }, { val: 'all', label: '全部' }]
+    : [{ val: 'general', label: '全年龄' }, { val: 'r18', label: '含 R-18' }, { val: 'all', label: '全部' }];
+  ratingGroup.innerHTML = opts.map((o) => `<button type="button" class="sf-opt" data-val="${o.val}">${o.label}</button>`).join('');
+  ratingGroup.querySelectorAll('.sf-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.siteDraftFilter.rating = btn.dataset.val;
+      syncFilterSheetControls();
+    });
+  });
+  syncFilterSheetControls();
+  $('modal-site-filter').style.display = 'flex';
+}
 async function loadSitePosts(reset = true) {
   if (state.siteLoading) return;
   state.siteLoading = true;
+  updateSiteTabUI();
   if (reset) {
     state.sitePage = 1;
     state.siteItems = [];
-    $('site-results-grid').innerHTML = `<div class="empty-state">正在连接 ${state.activeSite === 'danbooru' ? 'Danbooru' : 'Pixiv (P站)'} 拉取图集...</div>`;
+    $('site-results-grid').innerHTML = `<div class="empty-state">正在连接 ${state.activeSite === 'danbooru' ? 'Danbooru' : 'Pixiv'} 拉取图集...</div>`;
     $('btn-site-more').style.display = 'none';
   } else {
     $('btn-site-more').textContent = '加载中...';
@@ -427,17 +534,23 @@ async function loadSitePosts(reset = true) {
     if (state.activeSite === 'danbooru') {
       items = await fetchDanbooruPosts({
         query,
+        sort: state.danbooruSort,
         rating: state.danbooruRating,
+        orientation: state.siteOrientation,
+        minScore: state.siteMinScore,
+        excludeComic: state.siteExcludeComic,
         page: state.sitePage,
-        limit: 20,
+        limit: 24,
         sitesConfig: state.settings.sites,
       });
     } else {
-      const mode = query && state.pixivMode !== 'pid' && !/^\d{5,12}$/.test(query)
-        ? 'search'
-        : state.pixivMode;
       items = await fetchPixivArtworks({
-        mode,
+        rankMode: state.pixivRankMode,
+        searchSort: state.pixivSearchSort,
+        rating: state.pixivRating,
+        orientation: state.siteOrientation,
+        minScore: state.siteMinScore,
+        excludeComic: state.siteExcludeComic,
         query,
         page: state.sitePage,
         sitesConfig: state.settings.sites,
@@ -450,8 +563,9 @@ async function loadSitePosts(reset = true) {
 
     const bar = $('site-status-bar');
     bar.style.display = 'block';
-    bar.textContent = `${state.activeSite === 'danbooru' ? 'Danbooru' : 'Pixiv'} · 已加载 ${state.siteItems.length} 张作品`;
-    $('btn-site-more').style.display = items.length >= 12 ? 'block' : 'none';
+    const filterParts = getActiveFilterSummary();
+    bar.textContent = `${state.activeSite === 'danbooru' ? 'Danbooru' : 'Pixiv'} · ${state.siteItems.length} 幅作品${filterParts.length ? ` · ${filterParts.join(' / ')}` : ''}`;
+    $('btn-site-more').style.display = items.length >= 8 ? 'block' : 'none';
     $('btn-site-more').textContent = '加载下一页';
   } catch (err) {
     if (reset) {
@@ -465,39 +579,74 @@ async function loadSitePosts(reset = true) {
   }
 }
 
+function getMasonryColumnCount() {
+  const w = window.innerWidth || 400;
+  if (w >= 1040) return 4;
+  if (w >= 720) return 3;
+  return 2;
+}
+
+function buildSiteCardHtml(item, idx, isCompact) {
+  const imgSrc = item.source === 'pixiv'
+    ? (state.pixivThumbCache.get(item.thumbUrl) || resolvePixivImageUrl(item.thumbUrl, state.settings.sites))
+    : item.thumbUrl;
+
+  let ratioStyle = '';
+  if (!isCompact) {
+    const rawRatio = item.width && item.height ? item.width / item.height : 0.78;
+    const clamped = Math.max(0.48, Math.min(2.1, rawRatio));
+    ratioStyle = `style="aspect-ratio:${clamped.toFixed(3)}"`;
+  }
+
+  let corner = '';
+  if (item.source === 'pixiv') {
+    if (item.rankLabel) corner = item.rankLabel;
+    else if (item.pageCount > 1) corner = `${item.pageCount}P`;
+  } else if (item.score >= 30) {
+    corner = `★ ${item.score}`;
+  }
+
+  return `<div class="site-art-card" data-site-idx="${idx}" ${ratioStyle}>
+    <img src="${escapeHtml(imgSrc)}" data-px-url="${item.source === 'pixiv' ? escapeHtml(item.thumbUrl) : ''}" alt="${escapeHtml(item.title)}" loading="lazy" />
+    ${corner ? `<span class="site-art-corner">${escapeHtml(corner)}</span>` : ''}
+  </div>`;
+}
+
 function renderSiteResults() {
-  const grid = $('site-results-grid');
+  const stage = $('site-results-grid');
   if (!state.siteItems.length) {
-    grid.innerHTML = `<div class="empty-state">没有找到匹配的作品，换个关键词或切换榜单试试吧。</div>`;
+    stage.innerHTML = `<div class="empty-state">当前条件下没有匹配的作品，试试放宽筛选或换个关键词。</div>`;
     return;
   }
 
-  grid.innerHTML = state.siteItems
-    .map((item, idx) => {
-      const imgSrc = item.source === 'pixiv'
-        ? (state.pixivThumbCache.get(item.thumbUrl) || resolvePixivImageUrl(item.thumbUrl, state.settings.sites))
-        : item.thumbUrl;
-      const badge = item.source === 'pixiv' ? (item.score || 'Pixiv') : `★ ${item.score}`;
-      return `<div class="art-card" data-site-idx="${idx}">
-        <img src="${escapeHtml(imgSrc)}" data-px-url="${item.source === 'pixiv' ? escapeHtml(item.thumbUrl) : ''}" alt="${escapeHtml(item.title)}" loading="lazy" />
-        <div class="art-card-overlay">
-          <span class="art-card-title">${escapeHtml(item.title)}</span>
-          <span class="art-engine-tag">${escapeHtml(badge)}</span>
-        </div>
-      </div>`;
-    })
-    .join('');
+  const isCompact = state.siteLayout === 'compact';
+  if (isCompact) {
+    stage.innerHTML = `<div class="site-compact-grid">${state.siteItems.map((item, idx) => buildSiteCardHtml(item, idx, true)).join('')}</div>`;
+  } else {
+    const colCount = getMasonryColumnCount();
+    const cols = Array.from({ length: colCount }, () => ({ h: 0, html: [] }));
+    state.siteItems.forEach((item, idx) => {
+      const rawRatio = item.width && item.height ? item.width / item.height : 0.78;
+      const clamped = Math.max(0.48, Math.min(2.1, rawRatio));
+      let minCol = cols[0];
+      for (let i = 1; i < cols.length; i += 1) {
+        if (cols[i].h < minCol.h) minCol = cols[i];
+      }
+      minCol.html.push(buildSiteCardHtml(item, idx, false));
+      minCol.h += 1 / clamped;
+    });
+    stage.innerHTML = `<div class="site-masonry">${cols.map((c) => `<div class="site-masonry-col">${c.html.join('')}</div>`).join('')}</div>`;
+  }
 
-  grid.querySelectorAll('.art-card').forEach((card) => {
+  stage.querySelectorAll('.site-art-card').forEach((card) => {
     card.addEventListener('click', () => {
       const item = state.siteItems[Number(card.dataset.siteIdx)];
       if (item) openSiteDetailModal(item);
     });
   });
 
-  // 在安卓原生端异步用 Referer 拉取 Pixiv 缩略图，避免 403
   if (state.activeSite === 'pixiv' && isNativeAndroid()) {
-    grid.querySelectorAll('img[data-px-url]').forEach(async (imgEl) => {
+    stage.querySelectorAll('img[data-px-url]').forEach(async (imgEl) => {
       const rawUrl = imgEl.dataset.pxUrl;
       if (!rawUrl) return;
       if (state.pixivThumbCache.has(rawUrl)) {
@@ -514,7 +663,6 @@ function renderSiteResults() {
     });
   }
 }
-
 async function openSiteDetailModal(item) {
   state.viewingSiteItem = item;
   $('site-detail-title').textContent = item.title || '图站作品详情';
@@ -1627,52 +1775,128 @@ function bindEvents() {
     }
   });
 
-  // Phase 2: Sites events
-  document.querySelectorAll('.site-header-bar .seg-btn').forEach((btn) => {
+  // Phase 2: Sites events（极简眉栏 + 排序菜单 + 筛选抽屉 + 视图切换 + 下滑收起）
+  document.querySelectorAll('.site-switcher .site-tab').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (state.activeSite === btn.dataset.site) return;
       state.activeSite = btn.dataset.site;
+      $('site-sort-menu').style.display = 'none';
+      $('site-browser-bar')?.classList.remove('is-collapsed');
       updateSiteTabUI();
       loadSitePosts(true);
     });
   });
 
-  $('btn-site-search').addEventListener('click', () => loadSitePosts(true));
-  $('input-site-query').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') loadSitePosts(true);
+  const siteInput = $('input-site-query');
+  document.querySelector('.site-search-icon')?.addEventListener('click', () => loadSitePosts(true));
+  siteInput.addEventListener('input', () => {
+    $('btn-site-clear').style.display = siteInput.value.trim() ? 'grid' : 'none';
+    updateSiteTabUI();
+  });
+  siteInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      siteInput.blur();
+      loadSitePosts(true);
+    }
+  });
+  $('btn-site-clear').addEventListener('click', () => {
+    siteInput.value = '';
+    $('btn-site-clear').style.display = 'none';
+    updateSiteTabUI();
+    loadSitePosts(true);
   });
 
-  $('danbooru-quick-chips').querySelectorAll('.chip').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      $('danbooru-quick-chips').querySelectorAll('.chip').forEach((c) => c.classList.remove('active'));
-      chip.classList.add('active');
-      $('input-site-query').value = chip.dataset.q || '';
-      loadSitePosts(true);
+  $('btn-site-sort').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const menu = $('site-sort-menu');
+    const willOpen = menu.style.display === 'none';
+    if (willOpen) {
+      renderSiteSortMenu();
+      menu.style.display = 'flex';
+    } else {
+      menu.style.display = 'none';
+    }
+  });
+  document.addEventListener('click', (e) => {
+    const menu = $('site-sort-menu');
+    if (menu && menu.style.display !== 'none' && !e.target.closest('.site-sort-anchor')) {
+      menu.style.display = 'none';
+    }
+  });
+
+  $('btn-site-filter').addEventListener('click', () => {
+    $('site-sort-menu').style.display = 'none';
+    openSiteFilterSheet();
+  });
+
+  $('sf-orientation-group').querySelectorAll('.sf-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!state.siteDraftFilter) return;
+      state.siteDraftFilter.orientation = btn.dataset.val;
+      syncFilterSheetControls();
     });
   });
-
-  document.querySelectorAll('.rating-pills .mini-pill').forEach((pill) => {
-    pill.addEventListener('click', () => {
-      document.querySelectorAll('.rating-pills .mini-pill').forEach((p) => p.classList.remove('active'));
-      pill.classList.add('active');
-      state.danbooruRating = pill.dataset.rating;
-      loadSitePosts(true);
+  $('sf-score-group').querySelectorAll('.sf-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!state.siteDraftFilter) return;
+      state.siteDraftFilter.minScore = Number(btn.dataset.val || 0);
+      syncFilterSheetControls();
     });
   });
+  $('sf-exclude-comic').addEventListener('change', (e) => {
+    if (!state.siteDraftFilter) return;
+    state.siteDraftFilter.excludeComic = e.target.checked;
+  });
+  $('btn-sf-reset').addEventListener('click', () => {
+    state.siteDraftFilter = { orientation: 'all', rating: 'general', minScore: 0, excludeComic: false };
+    syncFilterSheetControls();
+  });
+  $('btn-sf-apply').addEventListener('click', () => {
+    if (state.siteDraftFilter) {
+      state.siteOrientation = state.siteDraftFilter.orientation;
+      if (state.activeSite === 'danbooru') state.danbooruRating = state.siteDraftFilter.rating;
+      else state.pixivRating = state.siteDraftFilter.rating;
+      state.siteMinScore = state.siteDraftFilter.minScore;
+      state.siteExcludeComic = state.siteDraftFilter.excludeComic;
+    }
+    $('modal-site-filter').style.display = 'none';
+    updateSiteTabUI();
+    loadSitePosts(true);
+  });
 
-  $('pixiv-mode-chips').querySelectorAll('.chip').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      $('pixiv-mode-chips').querySelectorAll('.chip').forEach((c) => c.classList.remove('active'));
-      chip.classList.add('active');
-      state.pixivMode = chip.dataset.pmode;
-      updateSiteTabUI();
-      if (['daily', 'weekly', 'monthly'].includes(state.pixivMode)) {
-        $('input-site-query').value = '';
-        loadSitePosts(true);
-      } else {
-        $('input-site-query').focus();
+  $('btn-site-layout').addEventListener('click', () => {
+    state.siteLayout = state.siteLayout === 'masonry' ? 'compact' : 'masonry';
+    updateSiteTabUI();
+    renderSiteResults();
+  });
+
+  let lastMasonryCols = getMasonryColumnCount();
+  window.addEventListener('resize', () => {
+    if (state.activeTab !== 'sites' || state.siteLayout !== 'masonry' || !state.siteItems.length) return;
+    const cols = getMasonryColumnCount();
+    if (cols !== lastMasonryCols) {
+      lastMasonryCols = cols;
+      renderSiteResults();
+    }
+  });
+
+  const mainScroller = document.querySelector('.app-main');
+  if (mainScroller) {
+    mainScroller.addEventListener('scroll', () => {
+      if (state.activeTab !== 'sites') return;
+      const bar = $('site-browser-bar');
+      if (!bar) return;
+      const st = mainScroller.scrollTop;
+      const delta = st - state.siteLastScrollTop;
+      if (st > 56 && delta > 8) {
+        bar.classList.add('is-collapsed');
+        $('site-sort-menu').style.display = 'none';
+      } else if (delta < -6 || st <= 24) {
+        bar.classList.remove('is-collapsed');
       }
-    });
-  });
+      state.siteLastScrollTop = st;
+    }, { passive: true });
+  }
 
   $('btn-site-more').addEventListener('click', () => {
     state.sitePage += 1;
