@@ -51,8 +51,11 @@ const state = {
   editingSkillId: null,
   workshopSkillId: '',
   workshopOcId: '',
+  workshopOutfitId: '',
+  workshopKeepRefOutfit: false,
   workshopMessages: [],
   workshopAttachImg: '',
+  workshopAttachLabel: '',
   workshopSending: false,
   isGenerating: false,
   updater: {
@@ -290,14 +293,26 @@ function updatePromptPreview() {
   updatePromptEditorCharCount();
 }
 
+function setWorkshopReferenceImage(dataUrl, label = '已附带参考图', { autoReverse = false } = {}) {
+  if (!dataUrl) return;
+  if (!state.workshopOcId && state.selectedOcId && state.ocs.some((o) => o.id === state.selectedOcId)) {
+    state.workshopOcId = state.selectedOcId;
+    state.workshopOutfitId = state.selectedOutfitId || '';
+  }
+  state.workshopAttachImg = dataUrl;
+  state.workshopAttachLabel = label || '已附带参考图';
+  if ($('ws-attach-img')) $('ws-attach-img').src = dataUrl;
+  if ($('ws-attach-name')) $('ws-attach-name').textContent = state.workshopAttachLabel;
+  if ($('ws-attach-preview')) $('ws-attach-preview').style.display = 'flex';
+  renderWorkshopSelectors();
+  switchTab('workshop');
+  if (autoReverse) {
+    setTimeout(() => sendWorkshopMessage({ isReverse: true }), 80);
+  }
+}
+
 function setStudioReferenceImage(dataUrl, summaryText) {
-  state.refImageDataUrl = dataUrl;
-  $('ref-preview-img').src = dataUrl;
-  $('ref-summary-text').textContent = summaryText || '参考图已载入，点击「开始反推」自动提取构图与氛围';
-  $('ref-empty-view').style.display = 'none';
-  $('ref-preview-view').style.display = 'flex';
-  $('btn-clear-ref').style.display = 'inline-block';
-  if (isMobileViewport()) toggleInspector(true);
+  setWorkshopReferenceImage(dataUrl, summaryText || '已附带参考图');
 }
 
 /* ==================== OC 渲染与管理 ==================== */
@@ -831,13 +846,12 @@ async function handleSiteSendToVision() {
     const dataUrl = item._cachedFullDataUrl
       || await fetchRemoteImageAsDataUrl(item.fullUrl || item.thumbUrl, item.source, state.settings.sites);
 
-    setStudioReferenceImage(
-      dataUrl,
-      `已从 ${item.source === 'pixiv' ? 'Pixiv' : item.source === 'pinterest' ? 'Pinterest' : 'Danbooru'} 载入「${item.title}」，点击「开始反推」即可提取场景构图`
-    );
     $('modal-site-detail').style.display = 'none';
-    switchTab('studio');
-    showToast('已送入创作页参考图，点「开始反推」即可');
+    setWorkshopReferenceImage(
+      dataUrl,
+      `${item.source === 'pixiv' ? 'Pixiv' : item.source === 'pinterest' ? 'Pinterest' : 'Danbooru'} · ${item.title || '参考图'}`
+    );
+    showToast('已送入提示词工坊，点「反推并融合」即可');
   } catch (err) {
     showToast(`载入图片失败：${err.message}`, 3600);
   } finally {
@@ -914,25 +928,190 @@ async function persistPromptSkills() {
   syncToEchoBridge({ silent: true });
 }
 
+function getWorkshopOc() {
+  return state.ocs.find((o) => o.id === state.workshopOcId) || null;
+}
+
+function getWorkshopOutfit(oc) {
+  if (!oc || !oc.outfits?.length) return null;
+  return oc.outfits.find((f) => f.id === state.workshopOutfitId) || oc.outfits[0];
+}
+
+function openWorkshopOcShowcase() {
+  renderWorkshopSelectors();
+  const el = $('ws-oc-showcase');
+  if (!el) return;
+  el.classList.add('open');
+  el.setAttribute('aria-hidden', 'false');
+}
+
+function closeWorkshopOcShowcase() {
+  const el = $('ws-oc-showcase');
+  if (!el) return;
+  el.classList.remove('open');
+  el.setAttribute('aria-hidden', 'true');
+}
+
+function selectWorkshopOc(ocId) {
+  state.workshopOcId = ocId || '';
+  const oc = getWorkshopOc();
+  state.workshopOutfitId = oc?.outfits?.[0]?.id || '';
+  renderWorkshopSelectors();
+  renderWorkshopMessages();
+}
+
 function renderWorkshopSelectors() {
-  const skillSel = $('workshop-skill-select');
-  if (skillSel) {
-    skillSel.innerHTML = [
-      '<option value="">自由对话（未挂载技能）</option>',
-      ...state.promptSkills.map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)}</option>`),
-    ].join('');
-    skillSel.value = state.promptSkills.some((s) => s.id === state.workshopSkillId) ? state.workshopSkillId : '';
-    state.workshopSkillId = skillSel.value;
+  if (state.workshopSkillId && !state.promptSkills.some((s) => s.id === state.workshopSkillId)) {
+    state.workshopSkillId = '';
+  }
+  if (state.workshopOcId && !state.ocs.some((o) => o.id === state.workshopOcId)) {
+    state.workshopOcId = '';
+    state.workshopOutfitId = '';
+  }
+  const oc = getWorkshopOc();
+  const outfit = getWorkshopOutfit(oc);
+  if (oc && outfit) state.workshopOutfitId = outfit.id;
+  const skill = state.promptSkills.find((s) => s.id === state.workshopSkillId) || null;
+
+  // 1. Topbar OC trigger
+  const avSlot = $('ws-topbar-oc-avatar');
+  if (avSlot) {
+    avSlot.innerHTML = oc
+      ? (oc.portraitDataUrl
+        ? `<img class="ws-oc-trigger-avatar" src="${oc.portraitDataUrl}" alt="${escapeHtml(oc.name)}" />`
+        : `<span class="ws-oc-trigger-avatar">${escapeHtml(oc.name.slice(0, 1))}</span>`)
+      : `<span class="ws-oc-trigger-avatar">纯</span>`;
+  }
+  if ($('ws-topbar-oc-name')) $('ws-topbar-oc-name').textContent = oc ? oc.name : '未挂载角色';
+  if ($('ws-topbar-oc-outfit')) {
+    $('ws-topbar-oc-outfit').textContent = oc
+      ? (state.workshopKeepRefOutfit ? '沿用参考图服装' : (outfit?.name || '默认形象'))
+      : '纯反推 / 自由创作';
   }
 
-  const ocSel = $('workshop-oc-select');
-  if (ocSel) {
-    ocSel.innerHTML = [
-      '<option value="">不挂载 OC</option>',
-      ...state.ocs.map((o) => `<option value="${escapeHtml(o.id)}">${escapeHtml(o.name)}</option>`),
+  // 2. Compact Skill Pill & Popover
+  if ($('ws-topbar-skill-label')) $('ws-topbar-skill-label').textContent = skill ? skill.name : '自由对话';
+  const skillList = $('ws-skill-options-list');
+  if (skillList) {
+    const items = [
+      { id: '', name: '自由对话', desc: '不挂载特定技能，按默认反推与写词规则交流' },
+      ...state.promptSkills.map((s) => ({ id: s.id, name: s.name, desc: (s.content || '').trim().slice(0, 48) || '自定义提示词技能' })),
+    ];
+    skillList.innerHTML = items.map((s) => `
+      <button type="button" class="ws-skill-opt ${state.workshopSkillId === s.id ? 'active' : ''}" data-ws-skill="${escapeHtml(s.id)}">
+        <span class="ws-skill-opt-top"><span>${escapeHtml(s.name)}</span>${state.workshopSkillId === s.id ? '<span>✓</span>' : ''}</span>
+        <span class="ws-skill-opt-desc">${escapeHtml(s.desc)}</span>
+      </button>`).join('');
+    skillList.querySelectorAll('[data-ws-skill]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.workshopSkillId = btn.dataset.wsSkill || '';
+        $('ws-skill-popover')?.classList.remove('open');
+        renderWorkshopSelectors();
+        renderWorkshopMessages();
+        showToast(state.workshopSkillId ? `已切换技能：${state.promptSkills.find((x) => x.id === state.workshopSkillId)?.name || ''}` : '已切回自由对话');
+      });
+    });
+  }
+
+  // 3. Attach bar sync
+  if ($('chk-ws-keep-ref-outfit')) $('chk-ws-keep-ref-outfit').checked = Boolean(state.workshopKeepRefOutfit);
+  if ($('btn-ws-reverse-now')) $('btn-ws-reverse-now').textContent = oc ? '反推并融合' : '一键反推';
+
+  // 4. Desktop Left OC Rail
+  const rail = $('ws-desktop-oc-list');
+  if (rail) {
+    rail.innerHTML = [
+      ...state.ocs.map((o) => `
+        <button type="button" class="ws-rail-card ${state.workshopOcId === o.id ? 'selected' : ''}" data-ws-rail-oc="${escapeHtml(o.id)}">
+          ${o.portraitDataUrl ? `<img class="ws-rail-thumb" src="${o.portraitDataUrl}" alt="${escapeHtml(o.name)}" />` : `<div class="ws-rail-thumb">${escapeHtml(o.name.slice(0, 1))}</div>`}
+          <div class="ws-rail-info">
+            <div class="ws-rail-name">${escapeHtml(o.name)}</div>
+            <div class="ws-rail-meta">${escapeHtml(o.outfits?.length ? o.outfits.map((f) => f.name).join(' · ') : (o.corePrompt || '已建档角色'))}</div>
+          </div>
+        </button>`),
+      `<button type="button" class="ws-rail-card ${!state.workshopOcId ? 'selected' : ''}" data-ws-rail-oc="">
+        <div class="ws-rail-thumb">纯</div>
+        <div class="ws-rail-info">
+          <div class="ws-rail-name">不挂载角色</div>
+          <div class="ws-rail-meta">纯反推或自由写词</div>
+        </div>
+      </button>`,
+      `<button type="button" class="ws-rail-expand" id="btn-ws-rail-expand">展开完整角色画廊与衣装</button>`,
     ].join('');
-    ocSel.value = state.ocs.some((o) => o.id === state.workshopOcId) ? state.workshopOcId : '';
-    state.workshopOcId = ocSel.value;
+    rail.querySelectorAll('[data-ws-rail-oc]').forEach((btn) => {
+      btn.addEventListener('click', () => selectWorkshopOc(btn.dataset.wsRailOc || ''));
+    });
+    $('btn-ws-rail-expand')?.addEventListener('click', openWorkshopOcShowcase);
+  }
+
+  // 5. Full Visual OC Showcase Grid & Outfit Panel
+  const grid = $('ws-oc-showcase-grid');
+  if (grid) {
+    const ocCards = state.ocs.map((o) => {
+      const isSel = state.workshopOcId === o.id;
+      const tags = (o.outfits || []).slice(0, 3).map((f) => `<span class="ws-oc-tag">${escapeHtml(f.name)}</span>`).join('') || '<span class="ws-oc-tag">默认档案</span>';
+      return `
+        <button type="button" class="ws-oc-card ${isSel ? 'selected' : ''}" data-ws-pick-oc="${escapeHtml(o.id)}">
+          <div class="ws-oc-card-media">
+            ${o.portraitDataUrl ? `<img src="${o.portraitDataUrl}" alt="${escapeHtml(o.name)}" />` : `<div class="ws-oc-card-monogram">${escapeHtml(o.name.slice(0, 1))}</div>`}
+            <span class="ws-oc-card-badge">${isSel ? '当前挂载' : '选择'}</span>
+            <div class="ws-oc-card-scrim">
+              <div class="ws-oc-card-name">${escapeHtml(o.name)}</div>
+              <div class="ws-oc-card-sub">${escapeHtml(o.outfits?.length ? `${o.outfits.length} 套衣装` : '已保存外貌设定')}</div>
+            </div>
+          </div>
+          <div class="ws-oc-card-foot">${tags}</div>
+        </button>`;
+    }).join('');
+    const noneCard = `
+      <button type="button" class="ws-oc-card ws-oc-card-none ${!state.workshopOcId ? 'selected' : ''}" data-ws-pick-oc="">
+        <div class="ws-oc-none-body">
+          <div class="ws-oc-none-icon">纯</div>
+          <div style="font-size:13.5px;font-weight:700;color:var(--text);">不挂载角色</div>
+          <div style="font-size:11px;color:var(--muted);line-height:1.45;">纯反推参考图，或自由编写非 OC 提示词</div>
+        </div>
+        <div class="ws-oc-card-foot"><span class="ws-oc-tag">纯反推</span><span class="ws-oc-tag">自由创作</span></div>
+      </button>`;
+    grid.innerHTML = ocCards + noneCard;
+    grid.querySelectorAll('[data-ws-pick-oc]').forEach((btn) => {
+      btn.addEventListener('click', () => selectWorkshopOc(btn.dataset.wsPickOc || ''));
+    });
+  }
+
+  const outfitPanel = $('ws-oc-outfit-panel');
+  if (outfitPanel) {
+    if (oc) {
+      outfitPanel.style.display = 'flex';
+      const outfitsHtml = (oc.outfits || []).length
+        ? `<div class="ws-outfit-pills">${oc.outfits.map((f) => `<button type="button" class="ws-outfit-pill ${!state.workshopKeepRefOutfit && state.workshopOutfitId === f.id ? 'active' : ''}" data-ws-outfit="${escapeHtml(f.id)}">${escapeHtml(f.name)}</button>`).join('')}</div>`
+        : `<div style="font-size:11.5px;color:var(--muted);">该角色暂未添加多套衣装，将使用默认外貌词</div>`;
+      outfitPanel.innerHTML = `
+        <div class="ws-outfit-head">
+          <span class="ws-outfit-title">${escapeHtml(oc.name)}的衣装搭配</span>
+          <label class="ws-attach-toggle"><input type="checkbox" id="chk-ws-showcase-keep-ref" ${state.workshopKeepRefOutfit ? 'checked' : ''} /><span>反推时沿用参考图服装</span></label>
+        </div>
+        ${outfitsHtml}`;
+      outfitPanel.querySelectorAll('[data-ws-outfit]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.workshopKeepRefOutfit = false;
+          state.workshopOutfitId = btn.dataset.wsOutfit || '';
+          renderWorkshopSelectors();
+          renderWorkshopMessages();
+        });
+      });
+      $('chk-ws-showcase-keep-ref')?.addEventListener('change', (e) => {
+        state.workshopKeepRefOutfit = Boolean(e.target.checked);
+        renderWorkshopSelectors();
+        renderWorkshopMessages();
+      });
+    } else {
+      outfitPanel.style.display = 'none';
+    }
+  }
+  if ($('ws-oc-showcase-summary')) {
+    $('ws-oc-showcase-summary').textContent = oc
+      ? `已选：${oc.name} · ${state.workshopKeepRefOutfit ? '沿用参考图服装' : (outfit?.name || '默认形象')}`
+      : '已选：不挂载角色（纯反推 / 自由创作）';
   }
 }
 
@@ -943,24 +1122,87 @@ function extractPromptFromReply(text) {
   return raw;
 }
 
+function buildWorkshopAtelierHeroHtml() {
+  const oc = getWorkshopOc();
+  const outfit = getWorkshopOutfit(oc);
+  const skill = state.promptSkills.find((s) => s.id === state.workshopSkillId);
+  const skillLabel = skill ? skill.name : '自由对话';
+  if (oc) {
+    const outfitLabel = state.workshopKeepRefOutfit ? '沿用参考图服装' : (outfit?.name || '默认形象');
+    const portraitHtml = oc.portraitDataUrl
+      ? `<img class="ws-atelier-portrait" src="${oc.portraitDataUrl}" alt="${escapeHtml(oc.name)}" />`
+      : `<div class="ws-atelier-portrait">${escapeHtml(oc.name.slice(0, 1))}</div>`;
+    return `
+      <div class="ws-atelier-hero">
+        ${portraitHtml}
+        <div class="ws-atelier-info">
+          <div class="ws-atelier-top">
+            <div class="ws-atelier-name">${escapeHtml(oc.name)}</div>
+            <button type="button" class="ws-atelier-switch" id="btn-ws-hero-switch">切换角色</button>
+          </div>
+          <div class="ws-atelier-desc">附带参考图点「反推并融合」，AI 会自然把构图与光影化用到 TA 身上。</div>
+          <div class="ws-atelier-chips">
+            <span class="ws-mini-chip oc">${escapeHtml(outfitLabel)}</span>
+            <span class="ws-mini-chip">${escapeHtml(skillLabel)}</span>
+          </div>
+        </div>
+      </div>`;
+  }
+  return `
+    <div class="ws-atelier-hero">
+      <div class="ws-atelier-portrait">纯</div>
+      <div class="ws-atelier-info">
+        <div class="ws-atelier-top">
+          <div class="ws-atelier-name">未挂载角色</div>
+          <button type="button" class="ws-atelier-switch" id="btn-ws-hero-switch">选择角色</button>
+        </div>
+        <div class="ws-atelier-desc">当前为纯反推与自由写词模式；点右侧按钮可打开角色画廊挂载 OC。</div>
+        <div class="ws-atelier-chips">
+          <span class="ws-mini-chip">${escapeHtml(skillLabel)}</span>
+        </div>
+      </div>
+    </div>`;
+}
+
+function applyWorkshopReplyToStudio(msg, autoGenerate = false) {
+  if (!msg) return;
+  const prompt = extractPromptFromReply(msg.text);
+  if (!prompt) {
+    showToast('没有检测到有效的提示词内容');
+    return;
+  }
+  $('input-scene-tags').value = prompt;
+  if (msg.fusedOc) {
+    state.selectedOcId = null;
+    state.selectedOutfitId = null;
+    renderStudioOCs();
+  }
+  updatePromptPreview();
+  switchTab('studio');
+  if (autoGenerate) {
+    if (state.isGenerating) {
+      showToast('已填入完整提示词，当前有生图任务进行中', 3000);
+    } else {
+      showToast(msg.fusedOc ? '已携融合提示词开始绘制（未重复叠加角色词）' : '已填入提示词并开始绘制');
+      handleGenerate();
+    }
+  } else {
+    showToast(msg.fusedOc ? '已作为完整提示词填入创作页（未重复叠加角色词）' : '已填入创作页，可直接点绘制');
+  }
+}
+
 function renderWorkshopMessages() {
   const box = $('workshop-messages');
   if (!box) return;
-  if (!state.workshopMessages.length) {
-    box.innerHTML = `
-      <div class="ws-empty">
-        <div class="ws-empty-title">提示词工坊</div>
-        <div class="ws-empty-sub">直接描述画面或附带参考图，和 AI 多轮打磨提示词。<br/>可在右上角「技能库」导入或新建自己的反推 / 写词技能。</div>
-      </div>`;
-    return;
-  }
+  const heroHtml = buildWorkshopAtelierHeroHtml();
 
-  box.innerHTML = state.workshopMessages.map((m, idx) => {
+  const msgsHtml = state.workshopMessages.map((m, idx) => {
     const imgHtml = m.imageDataUrl ? `<img class="ws-msg-img" src="${escapeHtml(m.imageDataUrl)}" alt="参考图" />` : '';
     const actionsHtml = m.role === 'assistant' && !m.pending ? `
       <div class="ws-msg-actions">
         <button type="button" class="ws-msg-btn" data-ws-copy="${idx}">复制</button>
         <button type="button" class="ws-msg-btn primary" data-ws-apply="${idx}">填入绘境</button>
+        <button type="button" class="ws-msg-btn gen" data-ws-gen="${idx}">直接生图</button>
       </div>` : '';
     return `
       <div class="ws-msg ${m.role}">
@@ -970,13 +1212,16 @@ function renderWorkshopMessages() {
       </div>`;
   }).join('');
 
+  box.innerHTML = heroHtml + msgsHtml;
+  $('btn-ws-hero-switch')?.addEventListener('click', openWorkshopOcShowcase);
+
   box.querySelectorAll('[data-ws-copy]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const m = state.workshopMessages[Number(btn.dataset.wsCopy)];
       if (!m) return;
       const clean = extractPromptFromReply(m.text);
       state.lastAppCopiedText = clean;
-        navigator.clipboard?.writeText(clean).then(() => showToast('已复制提示词')).catch(() => {
+      navigator.clipboard?.writeText(clean).then(() => showToast('已复制提示词')).catch(() => {
         const ta = document.createElement('textarea');
         ta.value = clean;
         ta.style.position = 'fixed';
@@ -991,67 +1236,74 @@ function renderWorkshopMessages() {
   });
 
   box.querySelectorAll('[data-ws-apply]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const m = state.workshopMessages[Number(btn.dataset.wsApply)];
-      if (!m) return;
-      const prompt = extractPromptFromReply(m.text);
-      $('input-scene-tags').value = prompt;
-      if (state.workshopOcId && state.ocs.some((o) => o.id === state.workshopOcId)) {
-        state.selectedOcId = state.workshopOcId;
-        renderStudioOCs();
-      }
-      updatePromptPreview();
-      switchTab('studio');
-      showToast('已填入创作页，可直接点绘制');
-    });
+    btn.addEventListener('click', () => applyWorkshopReplyToStudio(state.workshopMessages[Number(btn.dataset.wsApply)], false));
+  });
+
+  box.querySelectorAll('[data-ws-gen]').forEach((btn) => {
+    btn.addEventListener('click', () => applyWorkshopReplyToStudio(state.workshopMessages[Number(btn.dataset.wsGen)], true));
   });
 
   box.scrollTop = box.scrollHeight;
 }
 
-function buildWorkshopSystemPrompt() {
+function buildWorkshopSystemPrompt({ isReverse = false } = {}) {
   const parts = [];
   const skill = state.promptSkills.find((s) => s.id === state.workshopSkillId);
-  if (skill && skill.content?.trim()) {
-    parts.push(skill.content.trim());
-  }
-  const oc = state.ocs.find((o) => o.id === state.workshopOcId);
+  if (skill && skill.content?.trim()) parts.push(skill.content.trim());
+
+  const oc = getWorkshopOc();
+  const outfit = getWorkshopOutfit(oc);
   if (oc) {
-    const ocDesc = [
+    const ocLines = [
       `当前挂载的原创角色（OC）：${oc.name}`,
       oc.corePrompt ? `固定外貌特征词：${oc.corePrompt}` : '',
-    ].filter(Boolean).join('\n');
-    parts.push(ocDesc);
+    ];
+    if (state.workshopKeepRefOutfit) {
+      ocLines.push('服装要求：反推参考图时请保留并沿用参考图里的服装穿搭，不要强行替换成角色默认衣服。');
+    } else if (outfit?.prompt) {
+      ocLines.push(`当前选定衣装（${outfit.name}）：${outfit.prompt}`);
+    }
+    parts.push(ocLines.filter(Boolean).join('\n'));
+  }
+
+  if (isReverse) {
+    parts.push(oc ? getWorkshopReversePrompt('oc') : getWorkshopReversePrompt('pure'));
   }
   return parts.join('\n\n');
 }
 
-async function sendWorkshopMessage() {
+async function sendWorkshopMessage(opts = {}) {
   if (state.workshopSending) return;
+  const isReverse = Boolean(opts && opts.isReverse);
   const input = $('input-ws-message');
-  const text = (input?.value || '').trim();
+  const rawText = (input?.value || '').trim();
   const img = state.workshopAttachImg || '';
-  if (!text && !img) return;
+  if (!rawText && !img) return;
 
-  state.workshopMessages.push({ role: 'user', text: text || '请分析这张参考图', imageDataUrl: img });
-  input.value = '';
-  input.style.height = '';
+  const oc = getWorkshopOc();
+  const userText = rawText || (isReverse
+    ? (oc ? `请反推这张参考图，并自然融合到「${oc.name}」身上` : '请反推这张参考图的完整提示词')
+    : '请分析这张参考图');
+
+  state.workshopMessages.push({ role: 'user', text: userText, imageDataUrl: img });
+  if (input) { input.value = ''; input.style.height = ''; }
   state.workshopAttachImg = '';
-  $('ws-attach-preview').style.display = 'none';
+  state.workshopAttachLabel = '';
+  if ($('ws-attach-preview')) $('ws-attach-preview').style.display = 'none';
 
-  const pendingMsg = { role: 'assistant', text: '正在思考…', pending: true };
+  const pendingMsg = { role: 'assistant', text: isReverse ? '正在反推并融合提示词…' : '正在思考…', pending: true, fusedOc: Boolean(oc) };
   state.workshopMessages.push(pendingMsg);
   renderWorkshopMessages();
 
   state.workshopSending = true;
-  $('btn-ws-send').disabled = true;
+  if ($('btn-ws-send')) $('btn-ws-send').disabled = true;
 
   try {
     const history = state.workshopMessages.filter((m) => !m.pending);
     const reply = await chatWithAI({
       visionConfig: state.settings.vision,
       messages: history,
-      systemPrompt: buildWorkshopSystemPrompt(),
+      systemPrompt: buildWorkshopSystemPrompt({ isReverse: isReverse || Boolean(img) }),
     });
     pendingMsg.text = reply;
     pendingMsg.pending = false;
@@ -1060,11 +1312,244 @@ async function sendWorkshopMessage() {
     showToast(err.message || '发送失败，请检查 AI 接口配置', 3800);
   } finally {
     state.workshopSending = false;
-    $('btn-ws-send').disabled = false;
+    if ($('btn-ws-send')) $('btn-ws-send').disabled = false;
     renderWorkshopMessages();
   }
 }
 
+const DEFAULT_WS_REVERSE_OC = '任务：请分析用户发送的参考图，提取其构图、镜头角度、动作姿态、光影氛围与背景环境，并将画面主体自然替换为上述挂载的 OC（按服装要求处理衣装），直接融合输出一段完整、连贯、可直接用于 AI 绘图的英文提示词，并用 ```text 代码块包住最终提示词，代码块外可附 1-2 句简短中文说明。';
+const DEFAULT_WS_REVERSE_PURE = '任务：请分析用户发送的参考图，提取其主体特征、服装、构图、镜头、动作、光影与背景氛围，输出一段完整、可直接用于 AI 绘图的英文提示词，并用 ```text 代码块包住最终提示词，代码块外可附 1-2 句简短中文说明。';
+const pmState = { tab: 'reverse', selectedId: 'rev_oc', mobileEditorOpen: false, skillSearch: '' };
+
+function getWorkshopReversePrompt(kind) {
+  return kind === 'oc'
+    ? ((state.settings?.workshopReverseOcPrompt || '').trim() || DEFAULT_WS_REVERSE_OC)
+    : ((state.settings?.workshopReversePurePrompt || '').trim() || DEFAULT_WS_REVERSE_PURE);
+}
+function openPromptManager(initialTab = 'reverse') {
+  pmState.tab = initialTab === 'skills' ? 'skills' : 'reverse';
+  pmState.mobileEditorOpen = false;
+  pmEnsureSelection();
+  renderPromptManager();
+  const el = $('ws-prompt-manager');
+  if (el) { el.classList.add('open'); el.setAttribute('aria-hidden', 'false'); }
+}
+function closePromptManager() {
+  const el = $('ws-prompt-manager');
+  if (el) { el.classList.remove('open'); el.setAttribute('aria-hidden', 'true'); }
+}
+function pmGetFilteredSkills() {
+  const q = pmState.skillSearch.trim().toLowerCase();
+  return state.promptSkills.filter((s) => !q || (s.name || '').toLowerCase().includes(q) || (s.content || '').toLowerCase().includes(q));
+}
+function pmEnsureSelection() {
+  if (pmState.tab === 'reverse') {
+    if (pmState.selectedId !== 'rev_oc' && pmState.selectedId !== 'rev_pure') pmState.selectedId = 'rev_oc';
+    return;
+  }
+  const list = pmGetFilteredSkills();
+  pmState.selectedId = list.some((s) => s.id === pmState.selectedId) ? pmState.selectedId : (list[0]?.id || '');
+}
+function renderPromptManager() {
+  if ($('ws-pm-cnt-reverse')) $('ws-pm-cnt-reverse').textContent = '2';
+  if ($('ws-pm-cnt-skills')) $('ws-pm-cnt-skills').textContent = String(state.promptSkills.length);
+  document.querySelectorAll('#ws-prompt-manager [data-pm-tab]').forEach((b) => b.classList.toggle('active', b.dataset.pmTab === pmState.tab));
+  pmRenderToolbar();
+  pmRenderList();
+  pmRenderEditor();
+}
+function pmRenderToolbar() {
+  const bar = $('ws-pm-toolbar');
+  if (!bar) return;
+  if (pmState.tab === 'reverse') {
+    bar.innerHTML = '<div style="font-size:12px;color:var(--faint);line-height:1.45;">点选下方任意一条反推规则即可自由修改，改乱了随时可点「恢复默认」。</div>';
+    return;
+  }
+  bar.innerHTML = `<div class="ws-pm-toolbar-row"><input type="text" class="ws-pm-search" id="input-ws-pm-search" placeholder="搜索技能名称或规则…" value="${escapeHtml(pmState.skillSearch)}" /></div><div class="ws-pm-toolbar-row"><button type="button" class="btn-soft sm" id="btn-ws-pm-import-skill" style="flex:1;">+ 导入 .md / .txt</button><button type="button" class="btn-primary sm" id="btn-ws-pm-new-skill" style="flex:1;">+ 新建技能</button></div>`;
+  $('input-ws-pm-search')?.addEventListener('input', (e) => { pmState.skillSearch = e.target.value; pmRenderList(); });
+  $('btn-ws-pm-import-skill')?.addEventListener('click', () => $('input-ws-pm-import-skill')?.click());
+  $('btn-ws-pm-new-skill')?.addEventListener('click', async () => {
+    const item = { id: `skill_${Date.now()}`, name: '新工坊技能', content: '' };
+    state.promptSkills.unshift(item);
+    await persistPromptSkills();
+    pmState.selectedId = item.id;
+    pmState.mobileEditorOpen = true;
+    renderWorkshopSelectors();
+    renderPromptManager();
+    showToast('已新建技能，可在编辑区填写规则');
+  });
+}
+function pmRenderList() {
+  const box = $('ws-pm-list');
+  if (!box) return;
+  if (pmState.tab === 'reverse') {
+    const rules = [
+      { id: 'rev_oc', title: '反推并融合角色', badge: '挂载 OC 时生效', cls: 'oc', desc: '挂载角色后点「反推并融合」时自动附带角色外貌、衣装与这套规则。', len: getWorkshopReversePrompt('oc').length },
+      { id: 'rev_pure', title: '纯画面反推', badge: '未挂载 OC 时生效', cls: 'neutral', desc: '不挂载角色时点「一键反推」按这套规则客观还原画面。', len: getWorkshopReversePrompt('pure').length },
+    ];
+    box.innerHTML = rules.map((r) => `
+      <div class="ws-pm-card ${pmState.selectedId === r.id ? 'selected' : ''}" data-pm-select="${r.id}">
+        <div class="ws-pm-card-head"><span class="ws-pm-card-title">${r.title}</span><span class="ws-pm-badge ${r.cls}">${r.badge}</span></div>
+        <div class="ws-pm-card-excerpt">${r.desc}</div>
+        <div class="ws-pm-card-foot"><span>${r.len} 字</span><span class="ws-pm-mini primary">编辑规则</span></div>
+      </div>`).join('');
+  } else {
+    const list = pmGetFilteredSkills();
+    if (!list.length) {
+      box.innerHTML = `<div class="empty-state" style="padding:36px 14px;">${state.promptSkills.length ? '没有匹配的技能' : '技能库还是空的。<br/>点上方「新建技能」或「导入 .md / .txt」添加你自己的写词规则。'}</div>`;
+      return;
+    }
+    box.innerHTML = list.map((s) => {
+      const isDef = s.id === state.defaultVisionSkillId;
+      return `
+        <div class="ws-pm-card ${pmState.selectedId === s.id ? 'selected' : ''}" data-pm-select="${escapeHtml(s.id)}">
+          <div class="ws-pm-card-head"><span class="ws-pm-card-title">${escapeHtml(s.name)}</span><span class="ws-pm-badge ${isDef ? 'ok' : 'neutral'}">${isDef ? '工坊默认' : '技能'}</span></div>
+          <div class="ws-pm-card-excerpt">${escapeHtml(s.content || '（尚未填写提示词内容）')}</div>
+          <div class="ws-pm-card-foot">
+            <span>${(s.content || '').length} 字</span>
+            <div class="ws-pm-card-acts">
+              <button type="button" class="ws-pm-mini" data-pm-use="${escapeHtml(s.id)}">立即使用</button>
+              <button type="button" class="ws-pm-mini" data-pm-dup="${escapeHtml(s.id)}">复制</button>
+              <span class="ws-pm-mini primary">编辑</span>
+            </div>
+          </div>
+        </div>`;
+    }).join('');
+  }
+  box.querySelectorAll('[data-pm-select]').forEach((card) => {
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      pmState.selectedId = card.dataset.pmSelect;
+      pmState.mobileEditorOpen = true;
+      pmRenderList();
+      pmRenderEditor();
+    });
+  });
+  box.querySelectorAll('[data-pm-use]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.workshopSkillId = btn.dataset.pmUse;
+      renderWorkshopSelectors();
+      renderWorkshopMessages();
+      closePromptManager();
+      showToast('已切换当前工坊技能');
+    });
+  });
+  box.querySelectorAll('[data-pm-dup]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const orig = state.promptSkills.find((x) => x.id === btn.dataset.pmDup);
+      if (!orig) return;
+      const copy = { id: `skill_${Date.now()}`, name: `${orig.name}（副本）`, content: orig.content || '' };
+      state.promptSkills.unshift(copy);
+      await persistPromptSkills();
+      pmState.selectedId = copy.id;
+      renderWorkshopSelectors();
+      renderPromptManager();
+      showToast('已复制技能副本');
+    });
+  });
+}
+function pmRenderEditor() {
+  const pane = $('ws-pm-editor-pane');
+  const body = $('ws-pm-editor-body');
+  const foot = $('ws-pm-editor-foot');
+  if (!pane || !body || !foot) return;
+  pane.classList.toggle('mobile-open', pmState.mobileEditorOpen);
+
+  if (pmState.tab === 'reverse') {
+    const isOc = pmState.selectedId !== 'rev_pure';
+    const content = getWorkshopReversePrompt(isOc ? 'oc' : 'pure');
+    $('ws-pm-editor-title').textContent = isOc ? '反推并融合角色' : '纯画面反推';
+    $('ws-pm-editor-badge').textContent = isOc ? '挂载 OC 时生效' : '未挂载 OC 时生效';
+    body.innerHTML = `
+      <div class="ws-pm-var-strip">
+        <div class="ws-pm-var-title">执行反推时会自动附带以下上下文（无需手写）：</div>
+        ${isOc
+          ? '<span class="ws-pm-var-chip accent">当前挂载 OC 外貌词</span><span class="ws-pm-var-chip accent">选定衣装设定</span><span class="ws-pm-var-chip">沿用参考图服装开关</span><span class="ws-pm-var-chip">当前工坊技能</span>'
+          : '<span class="ws-pm-var-chip accent">参考图画面</span><span class="ws-pm-var-chip">当前工坊技能</span>'}
+      </div>
+      <div class="field-group">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <label class="field-label" for="ed-ws-pm-rev">反推系统指令</label>
+          <span class="hint-text" id="ws-pm-char-cnt">${content.length} 字</span>
+        </div>
+        <textarea class="ws-pm-textarea" id="ed-ws-pm-rev">${escapeHtml(content)}</textarea>
+      </div>`;
+    foot.innerHTML = `<button type="button" class="btn-soft sm" id="btn-ws-pm-rev-reset">恢复默认</button><button type="button" class="btn-primary sm" id="btn-ws-pm-rev-save">保存规则</button>`;
+    $('ed-ws-pm-rev')?.addEventListener('input', (e) => { if ($('ws-pm-char-cnt')) $('ws-pm-char-cnt').textContent = `${e.target.value.length} 字`; });
+    $('btn-ws-pm-rev-reset')?.addEventListener('click', async () => {
+      if (isOc) state.settings.workshopReverseOcPrompt = '';
+      else state.settings.workshopReversePurePrompt = '';
+      await saveSettings(state.settings);
+      renderPromptManager();
+      showToast('已恢复默认反推提示词');
+    });
+    $('btn-ws-pm-rev-save')?.addEventListener('click', async () => {
+      const val = ($('ed-ws-pm-rev')?.value || '').trim();
+      if (isOc) state.settings.workshopReverseOcPrompt = val;
+      else state.settings.workshopReversePurePrompt = val;
+      await saveSettings(state.settings);
+      pmRenderList();
+      showToast('已保存反推提示词规则');
+    });
+    return;
+  }
+
+  const skill = state.promptSkills.find((s) => s.id === pmState.selectedId);
+  if (!skill) {
+    $('ws-pm-editor-title').textContent = '工坊技能';
+    $('ws-pm-editor-badge').textContent = '未选择';
+    body.innerHTML = '<div class="empty-state" style="padding:40px 14px;">请先在左侧选择、新建或导入一个技能</div>';
+    foot.innerHTML = '';
+    return;
+  }
+  const isDef = skill.id === state.defaultVisionSkillId;
+  $('ws-pm-editor-title').textContent = skill.name || '编辑技能';
+  $('ws-pm-editor-badge').textContent = isDef ? '工坊默认' : '自定义技能';
+  body.innerHTML = `
+    <div class="field-group">
+      <label class="field-label" for="ed-ws-pm-sk-name">技能名称</label>
+      <input type="text" class="input" id="ed-ws-pm-sk-name" value="${escapeHtml(skill.name || '')}" placeholder="如：NAI 4.5 写词、厚涂光影反推" />
+    </div>
+    <div class="field-group">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <label class="field-label" for="ed-ws-pm-sk-content">技能提示词规则</label>
+        <span class="hint-text" id="ws-pm-char-cnt">${(skill.content || '').length} 字</span>
+      </div>
+      <textarea class="ws-pm-textarea" id="ed-ws-pm-sk-content" placeholder="写下你希望 AI 遵守的反推规则、标签格式或输出要求…">${escapeHtml(skill.content || '')}</textarea>
+    </div>
+    <label class="ws-pm-toggle">
+      <div><strong>设为工坊默认技能</strong><span>开启后打开提示词工坊时将自动选用这套技能</span></div>
+      <input type="checkbox" id="ed-ws-pm-sk-def" ${isDef ? 'checked' : ''} />
+    </label>`;
+  foot.innerHTML = `<button type="button" class="btn-danger sm" id="btn-ws-pm-sk-del">删除技能</button><button type="button" class="btn-primary sm" id="btn-ws-pm-sk-save">保存技能</button>`;
+  $('ed-ws-pm-sk-content')?.addEventListener('input', (e) => { if ($('ws-pm-char-cnt')) $('ws-pm-char-cnt').textContent = `${e.target.value.length} 字`; });
+  $('btn-ws-pm-sk-save')?.addEventListener('click', async () => {
+    skill.name = ($('ed-ws-pm-sk-name')?.value || '').trim() || '未命名技能';
+    skill.content = ($('ed-ws-pm-sk-content')?.value || '').trim();
+    const setDef = Boolean($('ed-ws-pm-sk-def')?.checked);
+    if (setDef) state.defaultVisionSkillId = skill.id;
+    else if (state.defaultVisionSkillId === skill.id) state.defaultVisionSkillId = '';
+    await persistPromptSkills();
+    renderWorkshopSelectors();
+    renderWorkshopMessages();
+    renderPromptManager();
+    showToast(`已保存技能「${skill.name}」`);
+  });
+  $('btn-ws-pm-sk-del')?.addEventListener('click', async () => {
+    state.promptSkills = state.promptSkills.filter((s) => s.id !== skill.id);
+    if (state.defaultVisionSkillId === skill.id) state.defaultVisionSkillId = '';
+    if (state.workshopSkillId === skill.id) state.workshopSkillId = '';
+    await persistPromptSkills();
+    pmState.mobileEditorOpen = false;
+    pmEnsureSelection();
+    renderWorkshopSelectors();
+    renderWorkshopMessages();
+    renderPromptManager();
+    showToast('已删除该技能');
+  });
+}
 function parseImportedSkillFile(fileName, rawText) {
   const text = String(rawText || '').replace(/\r\n/g, '\n').trim();
   let name = fileName.replace(/\.(md|txt)$/i, '').trim() || '导入技能';
@@ -2212,30 +2697,19 @@ function bindEvents() {
     updatePromptPreview();
   });
 
-  $('ref-empty-view').addEventListener('click', () => $('input-ref-file').click());
-  $('btn-rechoose-ref').addEventListener('click', () => $('input-ref-file').click());
-  $('btn-clear-ref').addEventListener('click', () => {
-    state.refImageDataUrl = '';
-    $('input-ref-file').value = '';
-    $('ref-empty-view').style.display = 'block';
-    $('ref-preview-view').style.display = 'none';
-    $('btn-clear-ref').style.display = 'none';
+  $('btn-studio-goto-workshop')?.addEventListener('click', () => {
+    if (!state.workshopOcId && state.selectedOcId) {
+      state.workshopOcId = state.selectedOcId;
+      state.workshopOutfitId = state.selectedOutfitId || '';
+    }
+    switchTab('workshop');
   });
 
   $('result-img')?.addEventListener('click', () => {
-    if (state.lastResult?.id) openViewerModal(state.lastResult.id);
+    const imgSrc = $('result-img')?.src || state.lastResult?.imageDataUrl;
+    if (imgSrc) openImageZoomModal(imgSrc);
   });
-  $('input-ref-file').addEventListener('change', async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const dataUrl = await compressImageFile(file, 1024, 0.86);
-      setStudioReferenceImage(dataUrl);
-    } catch (err) {
-      showToast(err.message || '图片读取失败');
-    }
-  });
-  $('btn-run-vision').addEventListener('click', handleRunVision);
+  // 参考图反推已迁移至提示词工坊
 
   $('btn-generate').addEventListener('click', handleGenerate);
   $('btn-result-again').addEventListener('click', () => {
@@ -2269,12 +2743,22 @@ function bindEvents() {
     showToast('已复制完整提示词');
   }
 
-  // 提示词工坊 + 技能库事件
-  $('workshop-skill-select')?.addEventListener('change', (e) => {
-    state.workshopSkillId = e.target.value;
+  // 提示词工坊 + 视觉角色画廊 + 技能库事件
+  $('btn-ws-open-oc-showcase')?.addEventListener('click', openWorkshopOcShowcase);
+  $('btn-ws-close-oc-showcase')?.addEventListener('click', closeWorkshopOcShowcase);
+  $('btn-ws-confirm-oc')?.addEventListener('click', () => {
+    closeWorkshopOcShowcase();
+    const oc = getWorkshopOc();
+    showToast(oc ? `已挂载角色：${oc.name}` : '已切换为不挂载角色');
   });
-  $('workshop-oc-select')?.addEventListener('change', (e) => {
-    state.workshopOcId = e.target.value;
+  $('btn-ws-skill-trigger')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    $('ws-skill-popover')?.classList.toggle('open');
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.ws-skill-wrap')) {
+      $('ws-skill-popover')?.classList.remove('open');
+    }
   });
   $('btn-workshop-clear')?.addEventListener('click', () => {
     state.workshopMessages = [];
@@ -2287,16 +2771,29 @@ function bindEvents() {
     if (!file) return;
     try {
       state.workshopAttachImg = await compressImageFile(file, 1024, 0.86);
-      $('ws-attach-img').src = state.workshopAttachImg;
-      $('ws-attach-preview').style.display = 'flex';
+      state.workshopAttachLabel = file.name || '已附带参考图';
+      if ($('ws-attach-img')) $('ws-attach-img').src = state.workshopAttachImg;
+      if ($('ws-attach-name')) $('ws-attach-name').textContent = state.workshopAttachLabel;
+      if ($('ws-attach-preview')) $('ws-attach-preview').style.display = 'flex';
+      renderWorkshopSelectors();
     } catch (err) {
       showToast(err.message || '读取图片失败');
     }
     e.target.value = '';
   });
+  $('chk-ws-keep-ref-outfit')?.addEventListener('change', (e) => {
+    state.workshopKeepRefOutfit = Boolean(e.target.checked);
+    renderWorkshopSelectors();
+    renderWorkshopMessages();
+  });
+  $('btn-ws-reverse-now')?.addEventListener('click', () => {
+    if (!state.workshopAttachImg) return;
+    sendWorkshopMessage({ isReverse: true });
+  });
   $('btn-ws-clear-img')?.addEventListener('click', () => {
     state.workshopAttachImg = '';
-    $('ws-attach-preview').style.display = 'none';
+    state.workshopAttachLabel = '';
+    if ($('ws-attach-preview')) $('ws-attach-preview').style.display = 'none';
   });
   $('input-ws-message')?.addEventListener('input', (e) => {
     e.target.style.height = 'auto';
@@ -2308,11 +2805,86 @@ function bindEvents() {
       sendWorkshopMessage();
     }
   });
-  $('btn-ws-send')?.addEventListener('click', sendWorkshopMessage);
+  $('btn-ws-send')?.addEventListener('click', () => sendWorkshopMessage());
 
+  $('btn-ws-open-prompt-manager')?.addEventListener('click', () => {
+    $('ws-skill-popover')?.classList.remove('open');
+    openPromptManager('reverse');
+  });
   $('btn-open-skill-manager')?.addEventListener('click', () => {
-    showSkillListView();
-    $('modal-skills').style.display = 'flex';
+    $('ws-skill-popover')?.classList.remove('open');
+    openPromptManager('skills');
+  });
+  $('btn-ws-close-pm')?.addEventListener('click', closePromptManager);
+  $('btn-ws-pm-back')?.addEventListener('click', () => {
+    pmState.mobileEditorOpen = false;
+    pmRenderEditor();
+  });
+  document.querySelectorAll('#ws-prompt-manager [data-pm-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      pmState.tab = btn.dataset.pmTab;
+      pmState.mobileEditorOpen = false;
+      pmEnsureSelection();
+      renderPromptManager();
+    });
+  });
+  $('input-ws-pm-import-skill')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const raw = await file.text();
+      const parsed = parseImportedSkillFile(file.name, raw);
+      const item = { id: `skill_${Date.now()}`, name: parsed.name, content: parsed.content };
+      state.promptSkills.unshift(item);
+      await persistPromptSkills();
+      pmState.tab = 'skills';
+      pmState.selectedId = item.id;
+      pmState.mobileEditorOpen = true;
+      renderWorkshopSelectors();
+      renderPromptManager();
+      showToast(`已导入技能「${item.name}」`);
+    } catch (err) {
+      showToast(err.message || '导入技能失败');
+    }
+    e.target.value = '';
+  });
+  $('btn-ws-pm-export-backup')?.addEventListener('click', () => {
+    const payload = JSON.stringify({
+      workshopReverseOcPrompt: state.settings.workshopReverseOcPrompt || '',
+      workshopReversePurePrompt: state.settings.workshopReversePurePrompt || '',
+      promptSkills: state.promptSkills,
+      defaultVisionSkillId: state.defaultVisionSkillId || '',
+    }, null, 2);
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'echo-canvas-prompts-backup.json';
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('已导出全部提示词配置');
+  });
+  $('btn-ws-pm-import-backup')?.addEventListener('click', () => $('input-ws-pm-import-backup')?.click());
+  $('input-ws-pm-import-backup')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (typeof data.workshopReverseOcPrompt === 'string') state.settings.workshopReverseOcPrompt = data.workshopReverseOcPrompt;
+      if (typeof data.workshopReversePurePrompt === 'string') state.settings.workshopReversePurePrompt = data.workshopReversePurePrompt;
+      if (Array.isArray(data.promptSkills)) state.promptSkills = data.promptSkills;
+      if (typeof data.defaultVisionSkillId === 'string') state.defaultVisionSkillId = data.defaultVisionSkillId;
+      await saveSettings(state.settings);
+      await persistPromptSkills();
+      pmEnsureSelection();
+      renderWorkshopSelectors();
+      renderWorkshopMessages();
+      renderPromptManager();
+      showToast('已导入提示词配置备份');
+    } catch {
+      showToast('备份文件格式不正确');
+    }
+    e.target.value = '';
   });
   $('btn-new-skill')?.addEventListener('click', () => openSkillEditor(null));
   $('btn-skill-cancel-edit')?.addEventListener('click', showSkillListView);
@@ -3054,18 +3626,15 @@ function bindQuickShareAndPinterestEvents() {
 
   $('btn-share-as-ref')?.addEventListener('click', () => {
     if (!state.incomingShareImgDataUrl) return;
-    setStudioReferenceImage(state.incomingShareImgDataUrl, `已从${state.incomingShareSourceLabel}载入参考图`);
     $('modal-incoming-share').style.display = 'none';
-    switchTab('studio');
-    showToast('已设为参考图');
+    setWorkshopReferenceImage(state.incomingShareImgDataUrl, `来自${state.incomingShareSourceLabel}的参考图`);
+    showToast('已送入提示词工坊');
   });
 
   $('btn-share-reverse')?.addEventListener('click', () => {
     if (!state.incomingShareImgDataUrl) return;
-    setStudioReferenceImage(state.incomingShareImgDataUrl, `已从${state.incomingShareSourceLabel}载入图片，正在反推提示词...`);
     $('modal-incoming-share').style.display = 'none';
-    switchTab('studio');
-    handleRunVision();
+    setWorkshopReferenceImage(state.incomingShareImgDataUrl, `来自${state.incomingShareSourceLabel}的参考图`, { autoReverse: true });
   });
 
   $('btn-clip-fill')?.addEventListener('click', () => {
@@ -3746,6 +4315,233 @@ async function initAutoUpdater() {
   }
 }
 
+/* ==================== 全屏自由放大缩小看图灯箱 ==================== */
+const imgZoom = {
+  scale: 1,
+  tx: 0,
+  ty: 0,
+  min: 1,
+  max: 8,
+  dragging: false,
+  dragStartX: 0,
+  dragStartY: 0,
+  dragBaseTx: 0,
+  dragBaseTy: 0,
+  pinchDist: 0,
+  pinchStartScale: 1,
+  pinchMidX: 0,
+  pinchMidY: 0,
+  pinchBaseTx: 0,
+  pinchBaseTy: 0,
+  lastTapAt: 0,
+  moved: false,
+};
+
+function clampZoomTranslate() {
+  const stage = $('img-zoom-stage');
+  const img = $('img-zoom-target');
+  if (!stage || !img) return;
+  if (imgZoom.scale <= 1.001) {
+    imgZoom.tx = 0;
+    imgZoom.ty = 0;
+    return;
+  }
+  const rect = stage.getBoundingClientRect();
+  const baseW = img.offsetWidth || rect.width * 0.9;
+  const baseH = img.offsetHeight || rect.height * 0.9;
+  const maxTx = Math.max(0, (baseW * imgZoom.scale - rect.width) / 2 + 48);
+  const maxTy = Math.max(0, (baseH * imgZoom.scale - rect.height) / 2 + 48);
+  imgZoom.tx = Math.max(-maxTx, Math.min(maxTx, imgZoom.tx));
+  imgZoom.ty = Math.max(-maxTy, Math.min(maxTy, imgZoom.ty));
+}
+
+function applyImageZoomTransform(smooth = false) {
+  const img = $('img-zoom-target');
+  if (!img) return;
+  clampZoomTranslate();
+  img.style.transition = smooth ? 'transform 160ms ease-out' : 'none';
+  img.style.transform = `translate3d(${imgZoom.tx.toFixed(1)}px, ${imgZoom.ty.toFixed(1)}px, 0) scale(${imgZoom.scale.toFixed(3)})`;
+  const pctEl = $('btn-img-zoom-reset');
+  if (pctEl) pctEl.textContent = `${Math.round(imgZoom.scale * 100)}%`;
+}
+
+function setZoomAroundPoint(nextScale, clientX, clientY, smooth = false) {
+  const stage = $('img-zoom-stage');
+  const clamped = Math.max(imgZoom.min, Math.min(imgZoom.max, nextScale));
+  if (stage && clamped > 1) {
+    const rect = stage.getBoundingClientRect();
+    const ox = clientX - (rect.left + rect.width / 2);
+    const oy = clientY - (rect.top + rect.height / 2);
+    const ratio = clamped / imgZoom.scale;
+    imgZoom.tx = ox - (ox - imgZoom.tx) * ratio;
+    imgZoom.ty = oy - (oy - imgZoom.ty) * ratio;
+  } else {
+    imgZoom.tx = 0;
+    imgZoom.ty = 0;
+  }
+  imgZoom.scale = clamped;
+  applyImageZoomTransform(smooth);
+}
+
+function resetImageZoom(smooth = false) {
+  imgZoom.scale = 1;
+  imgZoom.tx = 0;
+  imgZoom.ty = 0;
+  applyImageZoomTransform(smooth);
+}
+
+function openImageZoomModal(imgSrc) {
+  if (!imgSrc) return;
+  const modal = $('modal-img-zoom');
+  const img = $('img-zoom-target');
+  if (!modal || !img) return;
+  img.src = imgSrc;
+  resetImageZoom(false);
+  modal.style.display = 'flex';
+}
+
+function closeImageZoomModal() {
+  const modal = $('modal-img-zoom');
+  if (modal) modal.style.display = 'none';
+}
+
+function bindImageZoomEvents() {
+  const stage = $('img-zoom-stage');
+  if (!stage) return;
+
+  $('btn-img-zoom-close')?.addEventListener('click', closeImageZoomModal);
+  $('btn-img-zoom-reset')?.addEventListener('click', () => resetImageZoom(true));
+  $('btn-img-zoom-in')?.addEventListener('click', () => {
+    const r = stage.getBoundingClientRect();
+    setZoomAroundPoint(imgZoom.scale * 1.4, r.left + r.width / 2, r.top + r.height / 2, true);
+  });
+  $('btn-img-zoom-out')?.addEventListener('click', () => {
+    const r = stage.getBoundingClientRect();
+    setZoomAroundPoint(imgZoom.scale / 1.4, r.left + r.width / 2, r.top + r.height / 2, true);
+  });
+
+  // 触屏双指缩放 + 单指拖拽 + 双击快速放大/还原
+  stage.addEventListener('touchstart', (e) => {
+    imgZoom.moved = false;
+    if (e.touches.length === 2) {
+      e.preventDefault();
+      imgZoom.dragging = false;
+      const [a, b] = e.touches;
+      imgZoom.pinchDist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY) || 1;
+      imgZoom.pinchStartScale = imgZoom.scale;
+      imgZoom.pinchMidX = (a.clientX + b.clientX) / 2;
+      imgZoom.pinchMidY = (a.clientY + b.clientY) / 2;
+      imgZoom.pinchBaseTx = imgZoom.tx;
+      imgZoom.pinchBaseTy = imgZoom.ty;
+    } else if (e.touches.length === 1) {
+      const t = e.touches[0];
+      imgZoom.dragging = true;
+      imgZoom.dragStartX = t.clientX;
+      imgZoom.dragStartY = t.clientY;
+      imgZoom.dragBaseTx = imgZoom.tx;
+      imgZoom.dragBaseTy = imgZoom.ty;
+    }
+  }, { passive: false });
+
+  stage.addEventListener('touchmove', (e) => {
+    if (e.touches.length === 2) {
+      e.preventDefault();
+      imgZoom.moved = true;
+      const [a, b] = e.touches;
+      const dist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY) || 1;
+      const midX = (a.clientX + b.clientX) / 2;
+      const midY = (a.clientY + b.clientY) / 2;
+      const nextScale = Math.max(imgZoom.min, Math.min(imgZoom.max, imgZoom.pinchStartScale * (dist / imgZoom.pinchDist)));
+      const rect = stage.getBoundingClientRect();
+      const ox = imgZoom.pinchMidX - (rect.left + rect.width / 2);
+      const oy = imgZoom.pinchMidY - (rect.top + rect.height / 2);
+      const ratio = nextScale / imgZoom.pinchStartScale;
+      imgZoom.scale = nextScale;
+      imgZoom.tx = ox - (ox - imgZoom.pinchBaseTx) * ratio + (midX - imgZoom.pinchMidX);
+      imgZoom.ty = oy - (oy - imgZoom.pinchBaseTy) * ratio + (midY - imgZoom.pinchMidY);
+      applyImageZoomTransform(false);
+    } else if (e.touches.length === 1 && imgZoom.dragging && imgZoom.scale > 1.01) {
+      e.preventDefault();
+      const t = e.touches[0];
+      const dx = t.clientX - imgZoom.dragStartX;
+      const dy = t.clientY - imgZoom.dragStartY;
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) imgZoom.moved = true;
+      imgZoom.tx = imgZoom.dragBaseTx + dx;
+      imgZoom.ty = imgZoom.dragBaseTy + dy;
+      applyImageZoomTransform(false);
+    }
+  }, { passive: false });
+
+  stage.addEventListener('touchend', (e) => {
+    if (e.touches.length === 0) {
+      imgZoom.dragging = false;
+      if (!imgZoom.moved && e.changedTouches.length === 1) {
+        const now = Date.now();
+        const t = e.changedTouches[0];
+        if (now - imgZoom.lastTapAt < 280) {
+          imgZoom.lastTapAt = 0;
+          if (imgZoom.scale > 1.15) resetImageZoom(true);
+          else setZoomAroundPoint(2.6, t.clientX, t.clientY, true);
+        } else {
+          imgZoom.lastTapAt = now;
+        }
+      }
+    }
+  });
+
+  // 电脑端滚轮缩放 + 左键拖拽 + 双击切换
+  stage.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    setZoomAroundPoint(imgZoom.scale * factor, e.clientX, e.clientY, false);
+  }, { passive: false });
+
+  stage.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    imgZoom.dragging = true;
+    imgZoom.moved = false;
+    imgZoom.dragStartX = e.clientX;
+    imgZoom.dragStartY = e.clientY;
+    imgZoom.dragBaseTx = imgZoom.tx;
+    imgZoom.dragBaseTy = imgZoom.ty;
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (!imgZoom.dragging || $('modal-img-zoom')?.style.display !== 'flex') return;
+    if (imgZoom.scale <= 1.01) return;
+    const dx = e.clientX - imgZoom.dragStartX;
+    const dy = e.clientY - imgZoom.dragStartY;
+    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) imgZoom.moved = true;
+    imgZoom.tx = imgZoom.dragBaseTx + dx;
+    imgZoom.ty = imgZoom.dragBaseTy + dy;
+    applyImageZoomTransform(false);
+  });
+
+  window.addEventListener('mouseup', () => { imgZoom.dragging = false; });
+
+  stage.addEventListener('dblclick', (e) => {
+    if (imgZoom.scale > 1.15) resetImageZoom(true);
+    else setZoomAroundPoint(2.6, e.clientX, e.clientY, true);
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('modal-img-zoom')?.style.display === 'flex') closeImageZoomModal();
+  });
+
+  // 全站主要图片点击直接进入放大查看
+  ['viewer-img', 'site-detail-img', 'ref-preview-img', 'incoming-share-img'].forEach((id) => {
+    $(id)?.addEventListener('click', (e) => {
+      const s = e.currentTarget?.src;
+      if (s) openImageZoomModal(s);
+    });
+  });
+
+  $('workshop-messages')?.addEventListener('click', (e) => {
+    const img = e.target.closest?.('.ws-msg-img');
+    if (img?.src) openImageZoomModal(img.src);
+  });
+}
+
 async function init() {
   const savedTheme = await db.getSetting('theme', 'light');
   const savedEngine = await db.getSetting('activeEngine', 'nai');
@@ -3799,6 +4595,7 @@ async function init() {
   bindQuickShareAndPinterestEvents();
   bindEchoBridgeEvents();
   bindPcPowerEvents();
+  bindImageZoomEvents();
   bindUpdaterEvents();
   startEchoBridgePolling();
   if (state.echoBridge?.url) { syncToEchoBridge({ silent: true }).then((ok) => { if (ok) pollEchoBridge(); }); }

@@ -217,30 +217,12 @@
             </div>
 
             <div class="ins-section">
-              <div class="ins-row-head">
-                <span class="ins-label">参考图视觉反推（可选）</span>
-                <button class="text-btn" id="btn-clear-ref" style="display:none;">清空</button>
-              </div>
-              <input type="file" id="input-ref-file" accept="image/*" hidden />
-              <div class="ref-picker compact-ref" id="ref-picker-box">
-                <div class="ref-empty" id="ref-empty-view">
-                  <div class="ref-empty-title" style="font-size:12px;">选参考图或从图站导入</div>
-                  <div class="ref-empty-sub" style="font-size:11px;">自动提取构图与光影填入提示词</div>
+              <div class="ins-workshop-bridge">
+                <div class="ins-wb-text">
+                  <div class="ins-wb-title">参考图反推已迁至提示词工坊</div>
+                  <div class="ins-wb-sub">反推后自动结合角色档案自然融合，支持多轮微调</div>
                 </div>
-                <div class="ref-preview" id="ref-preview-view" style="display:none;">
-                  <img id="ref-preview-img" alt="参考图预览" />
-                  <div class="ref-preview-side">
-                    <div class="ref-summary" id="ref-summary-text">已载入参考图</div>
-                    <label class="switch-label compact">
-                      <input type="checkbox" id="chk-keep-ref-outfit" />
-                      <span>提取服装</span>
-                    </label>
-                    <div class="ref-btn-row">
-                      <button class="btn-soft sm" id="btn-rechoose-ref">换图</button>
-                      <button class="btn-primary sm" id="btn-run-vision">反推</button>
-                    </div>
-                  </div>
-                </div>
+                <button type="button" class="btn-soft sm" id="btn-studio-goto-workshop">去工坊</button>
               </div>
             </div>
 
@@ -324,35 +306,146 @@
       <!-- TAB: 提示词工坊（AI 对话 + 技能库 + 图文反推） -->
       <section class="tab-panel workshop-panel" id="tab-workshop">
         <div class="ws-topbar">
-          <div class="ws-selectors">
-            <select id="workshop-skill-select" class="ws-select" aria-label="选择技能">
-              <option value="">自由对话（未挂载技能）</option>
-            </select>
-            <select id="workshop-oc-select" class="ws-select ws-select-oc" aria-label="挂载 OC">
-              <option value="">不挂载 OC</option>
-            </select>
+          <div class="ws-topbar-left">
+            <button type="button" class="ws-oc-trigger" id="btn-ws-open-oc-showcase" title="打开角色画廊">
+              <span class="ws-oc-trigger-avatar-wrap" id="ws-topbar-oc-avatar"></span>
+              <span class="ws-oc-trigger-meta">
+                <span class="ws-oc-trigger-name" id="ws-topbar-oc-name">未挂载角色</span>
+                <span class="ws-oc-trigger-sub" id="ws-topbar-oc-outfit">纯反推 / 自由创作</span>
+              </span>
+              <svg class="ws-oc-trigger-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
           </div>
+
           <div class="ws-top-actions">
-            <button type="button" class="ws-text-btn accent" id="btn-open-skill-manager">技能库</button>
-            <button type="button" class="ws-text-btn" id="btn-workshop-clear">新对话</button>
+            <div class="ws-skill-wrap">
+              <button type="button" class="ws-skill-pill" id="btn-ws-skill-trigger" title="切换提示词技能">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                <span class="ws-skill-pill-label" id="ws-topbar-skill-label">自由对话</span>
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+              <div class="ws-skill-popover" id="ws-skill-popover">
+                <div class="ws-skill-pop-head">
+                  <span>工坊技能</span>
+                  <button type="button" class="ws-skill-pop-manage" id="btn-open-skill-manager">管理技能库</button>
+                </div>
+                <div class="ws-skill-pop-list no-bar" id="ws-skill-options-list"></div>
+              </div>
+            </div>
+            <button type="button" class="ws-icon-btn" id="btn-ws-open-prompt-manager" title="提示词管理" aria-label="提示词管理">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            </button>
+            <button type="button" class="ws-icon-btn" id="btn-workshop-clear" title="新对话" aria-label="新对话">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+            </button>
           </div>
         </div>
 
-        <div class="ws-messages no-bar" id="workshop-messages"></div>
+        <div class="ws-body">
+          <aside class="ws-desktop-oc-rail" id="ws-desktop-oc-rail">
+            <div class="ws-rail-head">
+              <div class="ws-rail-title">角色档案</div>
+              <div class="ws-rail-sub">点选角色，或展开大图画廊</div>
+            </div>
+            <div class="ws-rail-scroll no-bar" id="ws-desktop-oc-list"></div>
+          </aside>
 
-        <div class="ws-composer-wrap">
-          <div class="ws-attach-bar" id="ws-attach-preview" style="display:none;">
-            <img id="ws-attach-img" alt="已附参考图" />
-            <span class="ws-attach-name">已附带参考图</span>
-            <button type="button" class="ws-attach-clear" id="btn-ws-clear-img" title="移除图片">✕</button>
+          <div class="ws-chat-col">
+            <div class="ws-messages no-bar" id="workshop-messages"></div>
+
+            <div class="ws-composer-wrap">
+              <div class="ws-attach-bar" id="ws-attach-preview" style="display:none;">
+                <img id="ws-attach-img" alt="已附参考图" />
+                <div class="ws-attach-info">
+                  <span class="ws-attach-name" id="ws-attach-name">已附带参考图</span>
+                  <label class="ws-attach-toggle">
+                    <input type="checkbox" id="chk-ws-keep-ref-outfit" />
+                    <span>沿用参考图服装</span>
+                  </label>
+                </div>
+                <button type="button" class="ws-reverse-btn" id="btn-ws-reverse-now">反推并融合</button>
+                <button type="button" class="ws-attach-clear" id="btn-ws-clear-img" title="移除图片">✕</button>
+              </div>
+              <div class="ws-composer">
+                <input type="file" id="input-ws-image" accept="image/*" hidden />
+                <button type="button" class="ws-img-btn" id="btn-ws-attach-img" title="附带参考图" aria-label="附带参考图">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+                </button>
+                <textarea id="input-ws-message" class="ws-input" rows="1" placeholder="描述画面想法，或附参考图一键反推融合…"></textarea>
+                <button type="button" class="btn-primary ws-send-btn" id="btn-ws-send">发送</button>
+              </div>
+            </div>
           </div>
-          <div class="ws-composer">
-            <input type="file" id="input-ws-image" accept="image/*" hidden />
-            <button type="button" class="ws-img-btn" id="btn-ws-attach-img" title="附带参考图" aria-label="附带参考图">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+        </div>
+
+        <!-- 完整角色展示画廊 -->
+        <div class="ws-oc-showcase" id="ws-oc-showcase" aria-hidden="true">
+          <div class="ws-showcase-head">
+            <div class="ws-showcase-title">
+              <strong>选择挂载角色</strong>
+              <span>挑一位角色和衣装，反推与对话都会自动带入档案</span>
+            </div>
+            <button type="button" class="ws-icon-btn" id="btn-ws-close-oc-showcase" title="关闭" aria-label="关闭">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
             </button>
-            <textarea id="input-ws-message" class="ws-input" rows="1" placeholder="描述你想画的画面，或发一张参考图让 AI 反推与改写…"></textarea>
-            <button type="button" class="btn-primary ws-send-btn" id="btn-ws-send">发送</button>
+          </div>
+          <div class="ws-showcase-scroll no-bar">
+            <div class="ws-oc-grid" id="ws-oc-showcase-grid"></div>
+            <div class="ws-outfit-panel" id="ws-oc-outfit-panel" style="display:none;"></div>
+          </div>
+          <div class="ws-showcase-footer">
+            <div class="ws-showcase-summary" id="ws-oc-showcase-summary">未挂载角色</div>
+            <button type="button" class="btn-primary sm" id="btn-ws-confirm-oc">使用此角色</button>
+          </div>
+        </div>
+
+        <!-- 提示词管理界面（反推词 + 工坊技能） -->
+        <div class="ws-pm-overlay" id="ws-prompt-manager" aria-hidden="true">
+          <div class="ws-pm-header">
+            <div class="ws-pm-head-top">
+              <div class="ws-pm-title">
+                <strong>提示词管理</strong>
+                <span>统一编辑反推规则与工坊技能</span>
+              </div>
+              <button type="button" class="ws-icon-btn" id="btn-ws-close-pm" title="返回提示词工坊" aria-label="关闭">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              </button>
+            </div>
+            <div class="ws-pm-tabs" role="tablist">
+              <button type="button" class="ws-pm-tab active" data-pm-tab="reverse">反推词 <span class="ws-pm-tab-cnt" id="ws-pm-cnt-reverse">2</span></button>
+              <button type="button" class="ws-pm-tab" data-pm-tab="skills">工坊技能 <span class="ws-pm-tab-cnt" id="ws-pm-cnt-skills">0</span></button>
+            </div>
+          </div>
+
+          <div class="ws-pm-body">
+            <div class="ws-pm-list-pane">
+              <div class="ws-pm-toolbar" id="ws-pm-toolbar"></div>
+              <div class="ws-pm-list-scroll no-bar" id="ws-pm-list"></div>
+            </div>
+
+            <div class="ws-pm-editor-pane" id="ws-pm-editor-pane">
+              <div class="ws-pm-editor-head">
+                <div class="ws-pm-editor-head-left">
+                  <button type="button" class="ws-icon-btn ws-pm-mobile-back" id="btn-ws-pm-back" title="返回列表">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+                  </button>
+                  <strong id="ws-pm-editor-title">编辑提示词</strong>
+                </div>
+                <span class="ws-pm-badge" id="ws-pm-editor-badge">反推规则</span>
+              </div>
+              <div class="ws-pm-editor-scroll no-bar" id="ws-pm-editor-body"></div>
+              <div class="ws-pm-editor-foot" id="ws-pm-editor-foot"></div>
+            </div>
+          </div>
+
+          <div class="ws-pm-footer">
+            <span class="ws-pm-footer-note">所有修改保存在本地，可随时备份</span>
+            <div class="ws-pm-footer-btns">
+              <input type="file" id="input-ws-pm-import-skill" accept=".md,.txt,text/markdown,text/plain" hidden />
+              <input type="file" id="input-ws-pm-import-backup" accept=".json,application/json" hidden />
+              <button type="button" class="btn-soft sm" id="btn-ws-pm-import-backup">导入备份</button>
+              <button type="button" class="btn-soft sm" id="btn-ws-pm-export-backup">导出全部</button>
+            </div>
           </div>
         </div>
       </section>
@@ -1085,6 +1178,19 @@
 
         <button type="button" class="btn-primary full sm" id="btn-power-cancel" style="margin-top:12px;display:none;">取消定时关机</button>
       </div>
+    </div>
+  </div>
+
+    <!-- 全屏自由缩放看图灯箱 -->
+  <div class="img-zoom-overlay" id="modal-img-zoom" style="display:none;" role="dialog" aria-label="图片放大查看">
+    <button type="button" class="img-zoom-close" id="btn-img-zoom-close" aria-label="关闭放大查看">✕</button>
+    <div class="img-zoom-stage" id="img-zoom-stage">
+      <img id="img-zoom-target" alt="放大查看" draggable="false" />
+    </div>
+    <div class="img-zoom-bar">
+      <button type="button" class="img-zoom-btn" id="btn-img-zoom-out" aria-label="缩小">−</button>
+      <button type="button" class="img-zoom-pct" id="btn-img-zoom-reset" title="点击还原">100%</button>
+      <button type="button" class="img-zoom-btn" id="btn-img-zoom-in" aria-label="放大">+</button>
     </div>
   </div>
 
