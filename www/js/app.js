@@ -1307,7 +1307,7 @@ function applyWorkshopReplyToStudio(msg, autoGenerate = false) {
 function renderWorkshopMessages() {
   const box = $('workshop-messages');
   if (!box) return;
-  const heroHtml = buildWorkshopAtelierHeroHtml();
+  const heroHtml = state.workshopMessages.length === 0 ? buildWorkshopAtelierHeroHtml() : '';
 
   const msgsHtml = state.workshopMessages.map((m, idx) => {
     const imgHtml = m.imageDataUrl ? `<img class="ws-msg-img" src="${escapeHtml(m.imageDataUrl)}" alt="参考图" />` : '';

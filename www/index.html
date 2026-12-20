@@ -337,31 +337,10 @@
       <section class="tab-panel workshop-panel" id="tab-workshop">
         <div class="ws-topbar">
           <div class="ws-topbar-left">
-            <button type="button" class="ws-oc-trigger" id="btn-ws-open-oc-showcase" title="打开角色画廊">
-              <span class="ws-oc-trigger-avatar-wrap" id="ws-topbar-oc-avatar"></span>
-              <span class="ws-oc-trigger-meta">
-                <span class="ws-oc-trigger-name" id="ws-topbar-oc-name">未挂载角色</span>
-                <span class="ws-oc-trigger-sub" id="ws-topbar-oc-outfit">纯反推 / 自由创作</span>
-              </span>
-              <svg class="ws-oc-trigger-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-            </button>
+            <span class="ws-topbar-title">提示词工坊</span>
           </div>
 
           <div class="ws-top-actions">
-            <div class="ws-skill-wrap">
-              <button type="button" class="ws-skill-pill" id="btn-ws-skill-trigger" title="切换提示词技能">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-                <span class="ws-skill-pill-label" id="ws-topbar-skill-label">自由对话</span>
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-              </button>
-              <div class="ws-skill-popover" id="ws-skill-popover">
-                <div class="ws-skill-pop-head">
-                  <span>工坊技能</span>
-                  <button type="button" class="ws-skill-pop-manage" id="btn-open-skill-manager">管理技能库</button>
-                </div>
-                <div class="ws-skill-pop-list no-bar" id="ws-skill-options-list"></div>
-              </div>
-            </div>
             <button type="button" class="ws-icon-btn" id="btn-ws-open-history" title="对话历史" aria-label="对话历史">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
             </button>
@@ -398,6 +377,30 @@
                 </div>
                 <button type="button" class="ws-reverse-btn" id="btn-ws-reverse-now">反推并融合</button>
                 <button type="button" class="ws-attach-clear" id="btn-ws-clear-img" title="移除图片">✕</button>
+              </div>
+              <div class="ws-context-bar">
+                <button type="button" class="ws-oc-trigger" id="btn-ws-open-oc-showcase" title="打开角色画廊">
+                  <span class="ws-oc-trigger-avatar-wrap" id="ws-topbar-oc-avatar"></span>
+                  <span class="ws-oc-trigger-meta">
+                    <span class="ws-oc-trigger-name" id="ws-topbar-oc-name">未挂载角色</span>
+                    <span class="ws-oc-trigger-sub" id="ws-topbar-oc-outfit">纯反推 / 自由创作</span>
+                  </span>
+                  <svg class="ws-oc-trigger-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+                <div class="ws-skill-wrap">
+                  <button type="button" class="ws-skill-pill" id="btn-ws-skill-trigger" title="切换提示词技能">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                    <span class="ws-skill-pill-label" id="ws-topbar-skill-label">自由对话</span>
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg>
+                  </button>
+                  <div class="ws-skill-popover" id="ws-skill-popover">
+                    <div class="ws-skill-pop-head">
+                      <span>工坊技能</span>
+                      <button type="button" class="ws-skill-pop-manage" id="btn-open-skill-manager">管理技能库</button>
+                    </div>
+                    <div class="ws-skill-pop-list no-bar" id="ws-skill-options-list"></div>
+                  </div>
+                </div>
               </div>
               <div class="ws-composer">
                 <input type="file" id="input-ws-image" accept="image/*" hidden />
