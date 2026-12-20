@@ -1413,6 +1413,13 @@ button {
   color: var(--faint);
   user-select: none;
 }
+.lora-path-actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.lora-sort-btn,
 .lora-recursive-btn {
   flex: 0 0 auto;
   padding: 4px 9px;
@@ -1423,8 +1430,10 @@ button {
   background: var(--surface-soft);
   border: 1px solid var(--line);
   cursor: pointer;
+  white-space: nowrap;
   transition: all 0.15s ease;
 }
+.lora-sort-btn.active,
 .lora-recursive-btn.active {
   color: var(--accent);
   background: var(--accent-soft);
@@ -1453,6 +1462,12 @@ button {
   transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
 }
 .lora-folder-chip:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.lora-folder-chip.last-visited,
+.lora-subfolder-chip.last-visited {
   border-color: var(--accent-border);
   background: var(--accent-soft);
   color: var(--accent);

@@ -379,27 +379,112 @@ export async function syncComfyEnvironment(serverUrl) {
 
 export async function testComfyConnection(serverUrl) { return syncComfyEnvironment(serverUrl); }
 
+export function parseTimestampMs(raw) {
+  if (raw == null || raw === '') return 0;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return 0;
+    return raw < 1e11 ? Math.round(raw * 1000) : Math.round(raw);
+  }
+  const s = String(raw).trim();
+  if (!s) return 0;
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    const n = Number(s);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return n < 1e11 ? Math.round(n * 1000) : Math.round(n);
+  }
+  const parsed = Date.parse(s);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function extractItemTimestampMs(item) {
+  if (!item || typeof item !== 'object') return 0;
+  const candidates = [
+    item.modified,
+    item.modified_at,
+    item.modifiedAt,
+    item.mtime,
+    item.file_mtime,
+    item.last_modified,
+    item.updated_at,
+    item.updatedAt,
+    item.created_date,
+    item.created_at,
+    item.createdAt,
+    item.date,
+    item.timestamp,
+    item.metadata?.modified,
+    item.metadata?.created_date,
+    item.gen_params?.created_date,
+  ];
+  for (const cand of candidates) {
+    const ms = parseTimestampMs(cand);
+    if (ms > 0) return ms;
+  }
+  return 0;
+}
+
+export function sortItemsByTime(items, sort = 'date_desc') {
+  if (!Array.isArray(items) || items.length < 2) return items;
+  if (sort !== 'date_desc' && sort !== 'date_asc') return items;
+  let firstTs = 0;
+  let hasDistinctTs = false;
+  for (const it of items) {
+    const ts = Number(it?.modifiedAt || 0);
+    if (ts > 0) {
+      if (!firstTs) firstTs = ts;
+      else if (ts !== firstTs) { hasDistinctTs = true; break; }
+    }
+  }
+  if (!hasDistinctTs) return items;
+  const dir = sort === 'date_asc' ? 1 : -1;
+  return items
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const ta = Number(a.item?.modifiedAt || 0);
+      const tb = Number(b.item?.modifiedAt || 0);
+      if (ta > 0 && tb > 0) {
+        if (ta !== tb) return (ta - tb) * dir;
+        return a.idx - b.idx;
+      }
+      if (ta > 0) return -1;
+      if (tb > 0) return 1;
+      return a.idx - b.idx;
+    })
+    .map((x) => x.item);
+}
+
 export async function fetchComfyLoras(
   serverUrl,
-  { search = '', baseModel = '', favoritesOnly = false, folder = '', recursive = true, page = 1, pageSize = 120 } = {},
+  { search = '', baseModel = '', favoritesOnly = false, folder = '', recursive = true, sort = 'date_desc', page = 1, pageSize = 120 } = {},
 ) {
   const host = normalizeHost(serverUrl);
   if (!host) throw new Error('请先填写 ComfyUI 服务器地址');
   const normFolder = normalizeFolderPath(folder);
   const safePage = Math.max(1, Number(page) || 1);
   const safePageSize = Math.min(200, Math.max(20, Number(pageSize) || 120));
-  const params = new URLSearchParams({ page: String(safePage), page_size: String(safePageSize) });
-  if (search.trim()) params.set('search', search.trim());
-  if (baseModel && baseModel !== 'all') params.set('base_model', baseModel);
-  if (favoritesOnly) params.set('favorites_only', 'true');
+  const baseParams = new URLSearchParams({ page: String(safePage), page_size: String(safePageSize) });
+  if (search.trim()) baseParams.set('search', search.trim());
+  if (baseModel && baseModel !== 'all') baseParams.set('base_model', baseModel);
+  if (favoritesOnly) baseParams.set('favorites_only', 'true');
   if (normFolder) {
-    params.set('folder', normFolder);
-    params.set('recursive', recursive ? 'true' : 'false');
+    baseParams.set('folder', normFolder);
+    baseParams.set('recursive', recursive ? 'true' : 'false');
   } else if (!recursive) {
-    params.set('folder', '');
-    params.set('recursive', 'false');
+    baseParams.set('folder', '');
+    baseParams.set('recursive', 'false');
   }
-  for (const ep of [`/api/lm/loras/list?${params}`, `/api/lm/loras?${params}`]) {
+  const sortParam = sort === 'date_asc' ? 'date:asc' : sort === 'date_desc' ? 'date:desc' : '';
+  const sortedParams = new URLSearchParams(baseParams);
+  if (sortParam) sortedParams.set('sort_by', sortParam);
+  const endpoints = sortParam
+    ? [
+        `/api/lm/loras/list?${sortedParams}`,
+        `/api/lm/loras?${sortedParams}`,
+        `/api/lm/loras/list?${baseParams}`,
+        `/api/lm/loras?${baseParams}`,
+      ]
+    : [`/api/lm/loras/list?${baseParams}`, `/api/lm/loras?${baseParams}`];
+  for (const ep of endpoints) {
     try {
       const data = await smartHttpJson({ url: `${host}${ep}`, method: 'GET', timeoutMs: 12000 });
       const rawItems = Array.isArray(data?.items) ? data.items : Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : null;
@@ -434,6 +519,7 @@ export async function fetchComfyLoras(
             favorite: Boolean(it.favorite),
             strength: Number.isFinite(recStrength) && recStrength > 0 ? recStrength : 0.8,
             tags: Array.isArray(it.tags) ? it.tags : [],
+            modifiedAt: extractItemTimestampMs(it),
           };
         });
         const discoveredFolders = collectAncestorFolders(items.map((x) => x.folder));
@@ -446,6 +532,7 @@ export async function fetchComfyLoras(
               : x.folder === normFolder;
           });
         }
+        items = sortItemsByTime(items, sort);
         const total = Number(data?.total ?? items.length);
         const totalPages = Number(data?.total_pages ?? Math.ceil(total / safePageSize));
         const hasMore = rawItems.length >= safePageSize && (safePage < totalPages || safePage * safePageSize < total);
@@ -561,21 +648,32 @@ export async function fetchComfyRecipeFolders(serverUrl) {
   return { source: 'none', folders: [] };
 }
 
-export async function fetchLoraManagerRecipes(serverUrl, { search = '', folder = '', recursive = true, pageSize = 200 } = {}) {
+export async function fetchLoraManagerRecipes(serverUrl, { search = '', folder = '', recursive = true, sort = 'date_desc', pageSize = 200 } = {}) {
   const host = normalizeHost(serverUrl);
   if (!host) throw new Error('请先填写 ComfyUI 服务器地址');
   const normFolder = normalizeFolderPath(folder);
-  const params = new URLSearchParams({ page: '1', page_size: String(pageSize) });
-  if (search.trim()) params.set('search', search.trim());
+  const baseParams = new URLSearchParams({ page: '1', page_size: String(pageSize) });
+  if (search.trim()) baseParams.set('search', search.trim());
   if (normFolder) {
-    params.set('folder', normFolder);
-    params.set('recursive', recursive ? 'true' : 'false');
+    baseParams.set('folder', normFolder);
+    baseParams.set('recursive', recursive ? 'true' : 'false');
   } else if (!recursive) {
-    params.set('folder', '');
-    params.set('recursive', 'false');
+    baseParams.set('folder', '');
+    baseParams.set('recursive', 'false');
   }
+  const sortParam = sort === 'date_asc' ? 'date:asc' : sort === 'date_desc' ? 'date:desc' : '';
+  const sortedParams = new URLSearchParams(baseParams);
+  if (sortParam) sortedParams.set('sort_by', sortParam);
+  const endpoints = sortParam
+    ? [
+        `/api/lm/recipes?${sortedParams}`,
+        `/api/lm/recipes/list?${sortedParams}`,
+        `/api/lm/recipes?${baseParams}`,
+        `/api/lm/recipes/list?${baseParams}`,
+      ]
+    : [`/api/lm/recipes?${baseParams}`, `/api/lm/recipes/list?${baseParams}`];
   let lastErr = null;
-  for (const ep of [`/api/lm/recipes?${params}`, `/api/lm/recipes/list?${params}`]) {
+  for (const ep of endpoints) {
     try {
       const data = await smartHttpJson({ url: `${host}${ep}`, method: 'GET', timeoutMs: 12000 });
       const rawItems = Array.isArray(data?.items) ? data.items : Array.isArray(data?.recipes) ? data.recipes : Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : null;
@@ -625,6 +723,7 @@ export async function fetchLoraManagerRecipes(serverUrl, { search = '', folder =
             ...normalizeComfySamplerAndScheduler(gen.sampler || gen.sampler_name || '', gen.scheduler || ''),
             checkpoint: String(r.checkpoint?.file_name || r.checkpoint?.name || gen.checkpoint || gen.model || '').trim(),
             tags: Array.isArray(r.tags) ? r.tags : [],
+            modifiedAt: extractItemTimestampMs(r),
           };
         });
         const discoveredFolders = collectAncestorFolders(allItems.map((x) => x.folder));
@@ -638,6 +737,7 @@ export async function fetchLoraManagerRecipes(serverUrl, { search = '', folder =
               : x.folder === normFolder;
           });
         }
+        items = sortItemsByTime(items, sort);
         const counts = allItems.reduce((acc, it) => {
           acc[it.folder] = (acc[it.folder] || 0) + 1;
           return acc;

@@ -969,7 +969,10 @@
         </div>
         <div class="lora-path-bar" id="lora-path-bar">
           <nav class="lora-breadcrumb no-bar" id="lora-breadcrumb" aria-label="文件夹路径"></nav>
-          <button type="button" class="lora-recursive-btn active" id="btn-lora-recursive" title="切换是否包含子目录中的 LoRA">含子目录</button>
+          <div class="lora-path-actions">
+            <button type="button" class="lora-sort-btn active" id="btn-lora-sort" title="按时间排序：点击切换最新/最旧">↓ 最新</button>
+            <button type="button" class="lora-recursive-btn active" id="btn-lora-recursive" title="切换是否包含子目录中的 LoRA">含子目录</button>
+          </div>
         </div>
         <div class="lora-subfolder-strip no-bar" id="lora-subfolder-strip" style="display:none;"></div>
         <div class="hint-text" id="lora-picker-status">正在读取本地 LoRA...</div>
@@ -1014,7 +1017,10 @@
         </div>
         <div class="lora-path-bar" id="recipe-path-bar">
           <nav class="lora-breadcrumb no-bar" id="recipe-breadcrumb" aria-label="配方文件夹路径"></nav>
-          <button type="button" class="lora-recursive-btn active" id="btn-recipe-recursive" title="切换是否包含子目录中的配方">含子目录</button>
+          <div class="lora-path-actions">
+            <button type="button" class="lora-sort-btn active" id="btn-recipe-sort" title="按时间排序：点击切换最新/最旧">↓ 最新</button>
+            <button type="button" class="lora-recursive-btn active" id="btn-recipe-recursive" title="切换是否包含子目录中的配方">含子目录</button>
+          </div>
         </div>
         <div class="lora-subfolder-strip no-bar" id="recipe-subfolder-strip" style="display:none;"></div>
         <div class="hint-text" id="recipe-picker-status">可一键「仅套用 LoRA」保留当前 OC，或「完整套用」</div>

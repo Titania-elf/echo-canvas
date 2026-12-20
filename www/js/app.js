@@ -116,12 +116,17 @@ const state = {
   loraFolderCounts: null,
   loraFolder: '',
   loraRecursive: true,
+  loraSort: 'date_desc',
   loraExpandedFolders: new Set(),
+  loraStripScrollMap: new Map(),
+  loraPendingReturn: null,
+  loraLastVisitedChild: '',
   loraPage: 1,
   loraTotal: 0,
   loraHasMore: false,
   loraLoading: false,
   loraRequestSeq: 0,
+  recipeRequestSeq: 0,
   loraTreeCollapsed: false,
   loraFoldersLoadedForHost: '',
   comfyPreviewHost: '',
@@ -2065,6 +2070,75 @@ function updateLoraDoneButton() {
   btn.textContent = count > 0 ? `选好了（已选 ${count} 个）` : '选好了';
 }
 
+function getDirectChildFolderPath(parentPath, descendantPath) {
+  const parent = normalizeFolderPath(parentPath);
+  const desc = normalizeFolderPath(descendantPath);
+  if (!desc || parent === desc) return '';
+  if (!parent) return desc.split('/')[0] || '';
+  if (!desc.startsWith(`${parent}/`)) return '';
+  const rest = desc.slice(parent.length + 1);
+  const firstSeg = rest.split('/')[0];
+  return firstSeg ? `${parent}/${firstSeg}` : '';
+}
+
+function restoreSubfolderStripScroll(stripEl, {
+  currentFolder,
+  sameFolder,
+  prevStripScroll,
+  scrollMap,
+  pendingReturn,
+  onPendingConsumed,
+  chipSelector,
+  folderAttr = 'folder',
+}) {
+  if (!stripEl) return;
+  const maxScroll = Math.max(0, stripEl.scrollWidth - stripEl.clientWidth);
+
+  if (pendingReturn && pendingReturn.targetFolder === currentFolder) {
+    const chips = Array.from(stripEl.querySelectorAll(chipSelector));
+    const targetChip = pendingReturn.focusChildPath
+      ? chips.find((el) => !el.classList.contains('back') && (el.dataset[folderAttr] || '') === pendingReturn.focusChildPath)
+      : null;
+
+    if (targetChip) {
+      const savedScroll = scrollMap?.has(currentFolder) ? scrollMap.get(currentFolder) : null;
+      if (savedScroll != null) {
+        stripEl.scrollLeft = Math.max(0, Math.min(maxScroll, savedScroll));
+      }
+      if (stripEl.clientWidth > 0) {
+        const stripRect = stripEl.getBoundingClientRect();
+        const chipRect = targetChip.getBoundingClientRect();
+        const relLeft = chipRect.left - stripRect.left + stripEl.scrollLeft;
+        const relRight = relLeft + chipRect.width;
+        const viewLeft = stripEl.scrollLeft;
+        const viewRight = viewLeft + stripEl.clientWidth;
+        const visibleEnough = savedScroll != null && relLeft >= viewLeft - 2 && relRight <= viewRight + 2;
+        if (!visibleEnough) {
+          const centered = relLeft - Math.max(8, (stripEl.clientWidth - chipRect.width) / 2);
+          stripEl.scrollLeft = Math.max(0, Math.min(maxScroll, centered));
+        }
+        scrollMap?.set(currentFolder, stripEl.scrollLeft);
+      }
+      onPendingConsumed?.();
+      return;
+    }
+
+    if (chips.some((el) => !el.classList.contains('back'))) {
+      if (scrollMap?.has(currentFolder)) {
+        stripEl.scrollLeft = Math.max(0, Math.min(maxScroll, scrollMap.get(currentFolder)));
+      }
+      onPendingConsumed?.();
+    }
+    return;
+  }
+
+  if (sameFolder) {
+    stripEl.scrollLeft = Math.max(0, Math.min(maxScroll, prevStripScroll));
+  } else {
+    stripEl.scrollLeft = 0;
+  }
+}
+
 function renderLoraFolderNavigation() {
   const treeRoot = buildLoraFolderTree(state.loraFolders, state.loraFolderCounts);
 
@@ -2089,6 +2163,14 @@ function renderLoraFolderNavigation() {
     crumbEl.scrollLeft = crumbEl.scrollWidth;
   }
 
+  const sortBtn = $('btn-lora-sort');
+  if (sortBtn) {
+    const isOldest = state.loraSort === 'date_asc';
+    sortBtn.classList.add('active');
+    sortBtn.textContent = isOldest ? '↑ 最旧' : '↓ 最新';
+    sortBtn.title = isOldest ? '当前按时间最旧排序，点击切换最新' : '当前按时间最新排序，点击切换最旧';
+  }
+
   const recBtn = $('btn-lora-recursive');
   if (recBtn) {
     recBtn.classList.toggle('active', state.loraRecursive);
@@ -2100,9 +2182,14 @@ function renderLoraFolderNavigation() {
   if (stripEl) {
     const curNode = findFolderTreeNode(treeRoot, state.loraFolder);
     const children = curNode ? curNode.children : [];
+    const sameFolder = stripEl.dataset.renderedFolder === state.loraFolder;
+    const prevStripScroll = stripEl.scrollLeft;
+
     if (!state.loraFolder && !children.length) {
       stripEl.style.display = 'none';
       stripEl.innerHTML = '';
+      stripEl._lastChipsHtml = '';
+      stripEl.dataset.renderedFolder = state.loraFolder;
     } else {
       const chips = [];
       if (state.loraFolder) {
@@ -2112,13 +2199,32 @@ function renderLoraFolderNavigation() {
       children.forEach((child) => {
         const cnt = state.loraRecursive ? child.totalCount : child.directCount;
         const cntHtml = cnt != null ? `<span class="lora-folder-chip-count">${cnt}</span>` : '';
-        chips.push(`<button type="button" class="lora-folder-chip" data-folder="${escapeHtml(child.path)}"><span>📁</span><span>${escapeHtml(child.name)}</span>${cntHtml}</button>`);
+        const isLastVisited = Boolean(state.loraLastVisitedChild && child.path === state.loraLastVisitedChild);
+        chips.push(`<button type="button" class="lora-folder-chip${isLastVisited ? ' last-visited' : ''}" data-folder="${escapeHtml(child.path)}"><span>📁</span><span>${escapeHtml(child.name)}</span>${cntHtml}</button>`);
       });
-      stripEl.innerHTML = chips.join('');
+      const chipsHtml = chips.join('');
+      const needRebuild = !sameFolder || stripEl._lastChipsHtml !== chipsHtml;
+      if (needRebuild) {
+        stripEl.innerHTML = chipsHtml;
+        stripEl._lastChipsHtml = chipsHtml;
+        stripEl.querySelectorAll('.lora-folder-chip').forEach((btn) => {
+          btn.addEventListener('click', () => selectLoraFolder(btn.dataset.folder || ''));
+        });
+      }
       stripEl.style.display = chips.length ? 'flex' : 'none';
-      stripEl.querySelectorAll('.lora-folder-chip').forEach((btn) => {
-        btn.addEventListener('click', () => selectLoraFolder(btn.dataset.folder || ''));
-      });
+      stripEl.dataset.renderedFolder = state.loraFolder;
+      if (needRebuild || (state.loraPendingReturn && state.loraPendingReturn.targetFolder === state.loraFolder)) {
+        restoreSubfolderStripScroll(stripEl, {
+          currentFolder: state.loraFolder,
+          sameFolder,
+          prevStripScroll,
+          scrollMap: state.loraStripScrollMap,
+          pendingReturn: state.loraPendingReturn,
+          onPendingConsumed: () => { state.loraPendingReturn = null; },
+          chipSelector: '.lora-folder-chip',
+          folderAttr: 'folder',
+        });
+      }
     }
   }
 
@@ -2185,7 +2291,24 @@ function renderLoraFolderNavigation() {
 }
 
 function selectLoraFolder(folderPath) {
+  const prevFolder = normalizeFolderPath(state.loraFolder || '');
   const norm = normalizeFolderPath(folderPath);
+  const stripEl = $('lora-subfolder-strip');
+
+  if (prevFolder !== norm) {
+    if (stripEl && stripEl.clientWidth > 0) {
+      state.loraStripScrollMap.set(prevFolder, stripEl.scrollLeft);
+    }
+    const returnChild = getDirectChildFolderPath(norm, prevFolder);
+    if (returnChild) {
+      state.loraPendingReturn = { targetFolder: norm, focusChildPath: returnChild };
+      state.loraLastVisitedChild = returnChild;
+    } else {
+      state.loraPendingReturn = null;
+      state.loraLastVisitedChild = '';
+    }
+  }
+
   state.loraFolder = norm;
   if (norm) expandFolderAncestors(norm);
   renderLoraFolderNavigation();
@@ -2205,6 +2328,9 @@ async function openLoraPicker() {
     state.loraFolderCounts = null;
     state.loraFolder = '';
     state.loraExpandedFolders = new Set();
+    state.loraStripScrollMap = new Map();
+    state.loraPendingReturn = null;
+    state.loraLastVisitedChild = '';
   }
   $('modal-lora-picker').style.display = 'flex';
   updateLoraDoneButton();
@@ -2237,6 +2363,7 @@ async function loadLoraPickerList({ resetPage = true, refreshFolders = false } =
         search,
         folder: state.loraFolder,
         recursive: state.loraRecursive,
+        sort: state.loraSort,
         page: targetPage,
         pageSize: 120,
       }),
@@ -2268,10 +2395,11 @@ async function loadLoraPickerList({ resetPage = true, refreshFolders = false } =
       ? `目录「${state.loraFolder}」${state.loraRecursive ? '（含子目录）' : '（仅当前）'}`
       : (state.loraRecursive ? '全部目录' : '根目录');
     const sourceLabel = res.source === 'lora_manager' ? 'LoRA Manager' : 'ComfyUI 原生目录';
+    const sortLabel = res.source === 'lora_manager' ? (state.loraSort === 'date_asc' ? ' · 时间最旧' : ' · 时间最新') : '';
     const countText = state.loraTotal > state.loraCatalog.length
       ? `${state.loraCatalog.length} / ${state.loraTotal} 个`
       : `${state.loraCatalog.length} 个`;
-    statusEl.textContent = `${sourceLabel} · ${scopeLabel} · 已加载 ${countText}`;
+    statusEl.textContent = `${sourceLabel} · ${scopeLabel}${sortLabel} · 已加载 ${countText}`;
 
     renderLoraFolderNavigation();
     renderLoraPickerGrid();
@@ -2565,7 +2693,10 @@ function ensureRecipeFolderState() {
   if (!state.recipeFolderCounts || typeof state.recipeFolderCounts !== 'object') state.recipeFolderCounts = null;
   if (typeof state.recipeFolder !== 'string') state.recipeFolder = '';
   if (typeof state.recipeRecursive !== 'boolean') state.recipeRecursive = true;
+  if (state.recipeSort !== 'date_asc' && state.recipeSort !== 'date_desc') state.recipeSort = 'date_desc';
   if (!(state.recipeExpandedFolders instanceof Set)) state.recipeExpandedFolders = new Set();
+  if (!(state.recipeStripScrollMap instanceof Map)) state.recipeStripScrollMap = new Map();
+  if (typeof state.recipeLastVisitedChild !== 'string') state.recipeLastVisitedChild = '';
   if (typeof state.recipeTreeOpen !== 'boolean') state.recipeTreeOpen = window.innerWidth >= 760;
 }
 
@@ -2573,6 +2704,14 @@ function renderRecipeFolderNavigation() {
   ensureRecipeFolderState();
   const rootNode = buildLoraFolderTree(state.recipeFolders, state.recipeFolderCounts);
   const currentPath = normalizeFolderPath(state.recipeFolder || '');
+
+  const sortBtn = $('btn-recipe-sort');
+  if (sortBtn) {
+    const isOldest = state.recipeSort === 'date_asc';
+    sortBtn.classList.add('active');
+    sortBtn.textContent = isOldest ? '↑ 最旧' : '↓ 最新';
+    sortBtn.title = isOldest ? '当前按时间最旧排序，点击切换最新' : '当前按时间最新排序，点击切换最旧';
+  }
 
   const recBtn = $('btn-recipe-recursive');
   if (recBtn) {
@@ -2611,16 +2750,41 @@ function renderRecipeFolderNavigation() {
   const subStrip = $('recipe-subfolder-strip');
   if (subStrip) {
     const subs = curNode?.children || [];
+    const sameFolder = subStrip.dataset.renderedFolder === currentPath;
+    const prevStripScroll = subStrip.scrollLeft;
     if (!subs.length) {
       subStrip.style.display = 'none';
       subStrip.innerHTML = '';
+      subStrip._lastChipsHtml = '';
+      subStrip.dataset.renderedFolder = currentPath;
     } else {
-      subStrip.style.display = 'flex';
-      subStrip.innerHTML = subs.map((c) => `
-        <button type="button" class="lora-subfolder-chip" data-rsub="${escapeHtml(c.path)}">
+      const chipsHtml = subs.map((c) => {
+        const isLastVisited = Boolean(state.recipeLastVisitedChild && c.path === state.recipeLastVisitedChild);
+        return `
+        <button type="button" class="lora-subfolder-chip${isLastVisited ? ' last-visited' : ''}" data-rsub="${escapeHtml(c.path)}">
           <span>📁 ${escapeHtml(c.name)}</span>${c.totalCount ? `<span class="lora-subfolder-cnt">${c.totalCount}</span>` : ''}
-        </button>`).join('');
-      subStrip.querySelectorAll('[data-rsub]').forEach((b) => b.addEventListener('click', () => selectRecipeFolder(b.dataset.rsub || '')));
+        </button>`;
+      }).join('');
+      const needRebuild = !sameFolder || subStrip._lastChipsHtml !== chipsHtml;
+      if (needRebuild) {
+        subStrip.innerHTML = chipsHtml;
+        subStrip._lastChipsHtml = chipsHtml;
+        subStrip.querySelectorAll('[data-rsub]').forEach((b) => b.addEventListener('click', () => selectRecipeFolder(b.dataset.rsub || '')));
+      }
+      subStrip.style.display = 'flex';
+      subStrip.dataset.renderedFolder = currentPath;
+      if (needRebuild || (state.recipePendingReturn && state.recipePendingReturn.targetFolder === currentPath)) {
+        restoreSubfolderStripScroll(subStrip, {
+          currentFolder: currentPath,
+          sameFolder,
+          prevStripScroll,
+          scrollMap: state.recipeStripScrollMap,
+          pendingReturn: state.recipePendingReturn,
+          onPendingConsumed: () => { state.recipePendingReturn = null; },
+          chipSelector: '[data-rsub]',
+          folderAttr: 'rsub',
+        });
+      }
     }
   }
 
@@ -2657,7 +2821,25 @@ function renderRecipeFolderNavigation() {
 
 function selectRecipeFolder(folderPath) {
   ensureRecipeFolderState();
-  state.recipeFolder = normalizeFolderPath(folderPath || '');
+  const prevFolder = normalizeFolderPath(state.recipeFolder || '');
+  const norm = normalizeFolderPath(folderPath || '');
+  const subStrip = $('recipe-subfolder-strip');
+
+  if (prevFolder !== norm) {
+    if (subStrip && subStrip.clientWidth > 0) {
+      state.recipeStripScrollMap.set(prevFolder, subStrip.scrollLeft);
+    }
+    const returnChild = getDirectChildFolderPath(norm, prevFolder);
+    if (returnChild) {
+      state.recipePendingReturn = { targetFolder: norm, focusChildPath: returnChild };
+      state.recipeLastVisitedChild = returnChild;
+    } else {
+      state.recipePendingReturn = null;
+      state.recipeLastVisitedChild = '';
+    }
+  }
+
+  state.recipeFolder = norm;
   renderRecipeFolderNavigation();
   loadRecipePickerList({ refreshFolders: false });
 }
@@ -2678,18 +2860,22 @@ async function openRecipePicker() {
 async function loadRecipePickerList({ refreshFolders = false } = {}) {
   ensureRecipeFolderState();
   const statusEl = $('recipe-picker-status'), grid = $('recipe-picker-grid');
+  const seq = ++state.recipeRequestSeq;
   statusEl.textContent = '正在从 LoRA Manager 拉取你的配方...'; grid.innerHTML = '';
   try {
     const search = $('recipe-search-input').value.trim();
     if (refreshFolders || !state.recipeFolders.length) {
       const fRes = await fetchComfyRecipeFolders(state.settings.comfy.serverUrl);
+      if (seq !== state.recipeRequestSeq) return;
       if (fRes.folders.length) state.recipeFolders = fRes.folders;
     }
     const res = await fetchLoraManagerRecipes(state.settings.comfy.serverUrl, {
       search,
       folder: state.recipeFolder,
       recursive: state.recipeRecursive,
+      sort: state.recipeSort,
     });
+    if (seq !== state.recipeRequestSeq) return;
     if (res.folders?.length) {
       state.recipeFolders = Array.from(new Set([...state.recipeFolders, ...res.folders])).sort((a, b) => a.localeCompare(b, 'zh-CN'));
     }
@@ -2699,9 +2885,13 @@ async function loadRecipePickerList({ refreshFolders = false } = {}) {
     state.recipeCatalog = res.items;
     renderRecipeFolderNavigation();
     const loc = state.recipeFolder ? `「${state.recipeFolder}」` : '全部目录';
-    statusEl.textContent = `${loc} · 共 ${res.items.length} 套配方（点「仅套用 LoRA」可保留当前 OC）`;
+    const sortLabel = state.recipeSort === 'date_asc' ? '时间最旧' : '时间最新';
+    statusEl.textContent = `${loc} · ${sortLabel} · 共 ${res.items.length} 套配方（点「仅套用 LoRA」可保留当前 OC）`;
     renderRecipePickerGrid();
-  } catch (err) { statusEl.textContent = err.message; }
+  } catch (err) {
+    if (seq !== state.recipeRequestSeq) return;
+    statusEl.textContent = err.message;
+  }
 }
 
 function renderRecipePickerGrid() {
@@ -3697,6 +3887,15 @@ function bindEvents() {
   });
   $('lora-search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadLoraPickerList({ resetPage: true }); });
   $('lora-search-input').addEventListener('search', () => loadLoraPickerList({ resetPage: true }));
+  $('btn-lora-sort')?.addEventListener('click', () => {
+    if (state.loraSource === 'native') {
+      showToast('原生 ComfyUI 接口不含时间信息，需安装 LoRA Manager 才能按时间排序', 3000);
+      return;
+    }
+    state.loraSort = state.loraSort === 'date_asc' ? 'date_desc' : 'date_asc';
+    renderLoraFolderNavigation();
+    loadLoraPickerList({ resetPage: true });
+  });
   $('btn-lora-recursive')?.addEventListener('click', () => {
     state.loraRecursive = !state.loraRecursive;
     renderLoraFolderNavigation();
@@ -3715,6 +3914,13 @@ function bindEvents() {
     loadRecipePickerList({ refreshFolders: true });
   });
   $('recipe-search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadRecipePickerList(); });
+  $('recipe-search-input').addEventListener('search', () => loadRecipePickerList());
+  $('btn-recipe-sort')?.addEventListener('click', () => {
+    ensureRecipeFolderState();
+    state.recipeSort = state.recipeSort === 'date_asc' ? 'date_desc' : 'date_asc';
+    renderRecipeFolderNavigation();
+    loadRecipePickerList({ refreshFolders: false });
+  });
   $('btn-toggle-recipe-tree')?.addEventListener('click', () => {
     ensureRecipeFolderState();
     state.recipeTreeOpen = !state.recipeTreeOpen;
