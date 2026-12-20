@@ -144,7 +144,7 @@ export const DEFAULT_SETTINGS = {
     serverUrl: 'http://192.168.1.100:8188',
     checkpoint: '',
     baseModelType: 'diffusion',
-    workflowId: 'builtin_sdxl',
+    workflowId: '',
     steps: 26,
     cfg: 6.5,
     width: 832,

@@ -844,30 +844,6 @@ export function formatLoraManagerSyntax(selectedLoras = []) {
   }).join(' ');
 }
 
-export function buildDefaultComfyWorkflow({ checkpoint, selectedLoras = [], positive, negative, width, height, steps, cfg, seed, sampler, scheduler }) {
-  const graph = {
-    '4': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: checkpoint } },
-    '5': { class_type: 'EmptyLatentImage', inputs: { width, height, batch_size: 1 } },
-  };
-  let modelRef = ['4', 0], clipRef = ['4', 1];
-  (selectedLoras || []).filter((l) => l && l.enabled !== false && (l.rawFileName || l.fileName)).forEach((lora, idx) => {
-    const nodeId = String(100 + idx);
-    const loraFile = lora.rawFileName || (lora.fileName.endsWith('.safetensors') ? lora.fileName : `${lora.fileName}.safetensors`);
-    const strength = Number(lora.strength ?? 0.8);
-    graph[nodeId] = {
-      class_type: 'LoraLoader',
-      inputs: { lora_name: loraFile, strength_model: Number.isFinite(strength) ? strength : 0.8, strength_clip: Number.isFinite(lora.clipStrength) ? Number(lora.clipStrength) : (Number.isFinite(strength) ? strength : 0.8), model: modelRef, clip: clipRef },
-    };
-    modelRef = [nodeId, 0]; clipRef = [nodeId, 1];
-  });
-  graph['6'] = { class_type: 'CLIPTextEncode', inputs: { text: positive, clip: clipRef } };
-  graph['7'] = { class_type: 'CLIPTextEncode', inputs: { text: negative, clip: clipRef } };
-  graph['3'] = { class_type: 'KSampler', inputs: { seed, steps, cfg, sampler_name: sampler || 'euler_ancestral', scheduler: scheduler || 'normal', denoise: 1, model: modelRef, positive: ['6', 0], negative: ['7', 0], latent_image: ['5', 0] } };
-  graph['8'] = { class_type: 'VAEDecode', inputs: { samples: ['3', 0], vae: ['4', 2] } };
-  graph['9'] = { class_type: 'SaveImage', inputs: { filename_prefix: 'HuishengHuijing', images: ['8', 0] } };
-  return graph;
-}
-
 export function normalizeComfyApiWorkflow(jsonText) {
   let parsed;
   try { parsed = JSON.parse(jsonText); } catch {
@@ -987,32 +963,17 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
     comfyConfig.cachedSamplers || [],
     comfyConfig.cachedSchedulers || []
   );
-  let promptGraph;
-  if (customWorkflowJson) {
-    promptGraph = injectCustomWorkflow(customWorkflowJson, {
-      baseModel: (comfyConfig.checkpoint || '').trim(),
-      baseModelType: comfyConfig.baseModelType || 'diffusion',
-      selectedLoras, overrideWorkflowLoras: selectedLoras.length > 0,
-      positive: positivePrompt.trim(), negative: (negativePrompt || '').trim(),
-      width, height, steps, cfg, seed: finalSeed,
-      sampler: normSample.sampler || '', scheduler: normSample.scheduler || '',
-    });
-  } else {
-    let ckpt = (comfyConfig.checkpoint || '').trim();
-    if (!ckpt) {
-      onProgress('正在读取本地 ComfyUI 可用底模...');
-      const sync = await syncComfyEnvironment(host);
-      if (!sync.checkpoints.length) throw new Error('内置标准流仅支持传统底模；使用 Anima / Krea2 / Moss 请导入你的 API 工作流 JSON');
-      ckpt = sync.checkpoints[0];
-    }
-    promptGraph = buildDefaultComfyWorkflow({
-      checkpoint: ckpt, selectedLoras,
-      positive: positivePrompt.trim(),
-      negative: (negativePrompt || 'lowres, bad anatomy, bad hands, worst quality, low quality, blurry').trim(),
-      width, height, steps, cfg, seed: finalSeed,
-      sampler: normSample.sampler || 'euler_ancestral', scheduler: normSample.scheduler || 'normal',
-    });
+  if (!customWorkflowJson) {
+    throw new Error('请先点「+ 导入」选择一个 ComfyUI 工作流 (API JSON) 后再生图');
   }
+  const promptGraph = injectCustomWorkflow(customWorkflowJson, {
+    baseModel: (comfyConfig.checkpoint || '').trim(),
+    baseModelType: comfyConfig.baseModelType || 'diffusion',
+    selectedLoras, overrideWorkflowLoras: selectedLoras.length > 0,
+    positive: positivePrompt.trim(), negative: (negativePrompt || '').trim(),
+    width, height, steps, cfg, seed: finalSeed,
+    sampler: normSample.sampler || '', scheduler: normSample.scheduler || '',
+  });
   onProgress('已提交生图任务至本地 ComfyUI...');
   const queueRes = await smartHttpJson({ url: `${host}/prompt`, method: 'POST', body: { prompt: promptGraph, client_id: `huisheng_${Date.now()}` }, timeoutMs: 30000 });
   const promptId = queueRes?.prompt_id;
@@ -1038,7 +999,7 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
   return {
     imageDataUrl: bytesToDataUrl(imgBytes, 'image/png'),
     seed: finalSeed,
-    model: comfyConfig.checkpoint || (customWorkflowJson ? 'ComfyUI 自定义工作流' : 'ComfyUI 默认底模'),
+    model: comfyConfig.checkpoint || 'ComfyUI 工作流',
     loraSummary: selectedLoras.filter((l) => l && l.enabled !== false).map((l) => `${l.name || l.fileName}:${l.strength}`).join(', '),
     width, height, steps, cfg,
     positivePrompt: positivePrompt.trim(), negativePrompt: (negativePrompt || '').trim(),

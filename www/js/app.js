@@ -1853,15 +1853,19 @@ async function handleFetchVisionModels(silent = false) {
 }
 
 function renderWorkflowSelect() {
-  const opts = [
-    '<option value="builtin_sdxl">内置标准文生图工作流</option>',
-    ...state.workflows.map((w) => `<option value="${w.id}">自定义：${escapeHtml(w.name)}</option>`),
-  ].join('');
-  const targetId = state.settings.comfy.workflowId || 'builtin_sdxl';
+  const workflows = Array.isArray(state.workflows) ? state.workflows : [];
+  const opts = workflows.length
+    ? workflows.map((w) => `<option value="${escapeHtml(w.id)}">${escapeHtml(w.name)}</option>`).join('')
+    : '<option value="">请先点「+ 导入」添加工作流</option>';
+  const curId = state.settings.comfy.workflowId || '';
+  const validId = workflows.some((w) => w.id === curId) ? curId : (workflows[0]?.id || '');
+  if (state.settings.comfy.workflowId !== validId) {
+    state.settings.comfy.workflowId = validId;
+  }
   const sel = $('studio-comfy-workflow');
   if (sel) {
     sel.innerHTML = opts;
-    sel.value = [...sel.options].some((o) => o.value === targetId) ? targetId : 'builtin_sdxl';
+    sel.value = validId;
   }
   updateDeleteWorkflowBtn();
 }
@@ -1869,7 +1873,7 @@ function renderWorkflowSelect() {
 function updateDeleteWorkflowBtn() {
   const btn = $('btn-delete-comfy-wf');
   const sel = $('studio-comfy-workflow');
-  if (btn && sel) btn.style.display = sel.value && sel.value !== 'builtin_sdxl' ? '' : 'none';
+  if (btn && sel) btn.style.display = sel.value ? '' : 'none';
 }
 
 const NAITAG_URL = 'https://naitag.com/';
@@ -1897,8 +1901,8 @@ function captureCurrentEngineConfig(engine, { bindExtra = false } = {}) {
     const c = state.settings.comfy;
     const wf = state.workflows.find((w) => w.id === c.workflowId);
     const snap = {
-      workflowId: c.workflowId || 'builtin_sdxl',
-      workflowName: c.workflowId === 'builtin_sdxl' ? '内置标准文生图工作流' : (wf?.name || '自定义工作流'),
+      workflowId: wf ? wf.id : '',
+      workflowName: wf?.name || '未选择工作流',
       checkpoint: c.checkpoint || '',
       baseModelType: c.baseModelType || 'diffusion',
       steps: Number(c.steps) || 26,
@@ -1949,7 +1953,7 @@ function isEnginePresetMatchingCurrent(preset) {
   const cfg = preset.config || {};
   if (preset.engine === 'comfy') {
     const c = state.settings.comfy;
-    return (cfg.workflowId || 'builtin_sdxl') === (c.workflowId || 'builtin_sdxl')
+    return (cfg.workflowId || '') === (c.workflowId || '')
       && (cfg.checkpoint || '') === (c.checkpoint || '')
       && (cfg.baseModelType || 'diffusion') === (c.baseModelType || 'diffusion')
       && Number(cfg.steps || 26) === Number(c.steps || 26)
@@ -1970,9 +1974,7 @@ function isEnginePresetMatchingCurrent(preset) {
 
 function formatEnginePresetSummaryHtml(engine, cfg = {}) {
   if (engine === 'comfy') {
-    const wfName = cfg.workflowId === 'builtin_sdxl'
-      ? '内置标准文生图工作流'
-      : (state.workflows.find((w) => w.id === cfg.workflowId)?.name || cfg.workflowName || '自定义工作流');
+    const wfName = state.workflows.find((w) => w.id === cfg.workflowId)?.name || cfg.workflowName || '未选择工作流';
     const modelName = cfg.checkpoint || '不覆盖工作流自带底模';
     const extraLine = cfg.bindExtra
       ? `<div><strong>绑定 LoRA：</strong>${Array.isArray(cfg.selectedLoras) && cfg.selectedLoras.length ? `${cfg.selectedLoras.length} 个` : '无（切换时清空）'}</div>`
@@ -1998,9 +2000,7 @@ function formatEnginePresetSummaryHtml(engine, cfg = {}) {
 
 function formatEnginePresetOneLine(engine, cfg = {}) {
   if (engine === 'comfy') {
-    const wfName = cfg.workflowId === 'builtin_sdxl'
-      ? '内置工作流'
-      : (state.workflows.find((w) => w.id === cfg.workflowId)?.name || cfg.workflowName || '自定义工作流');
+    const wfName = state.workflows.find((w) => w.id === cfg.workflowId)?.name || cfg.workflowName || '未选择工作流';
     const modelShort = cfg.checkpoint ? cfg.checkpoint.split(/[\\/]/).pop() : '工作流默认底模';
     const base = `${wfName} · ${modelShort} · ${Number(cfg.steps || 26)}步 / CFG ${Number(cfg.cfg || 6.5)} · ${cfg.sampler || 'euler_ancestral'} / ${cfg.scheduler || 'normal'}`;
     return cfg.bindExtra ? `${base} · 含 LoRA(${Array.isArray(cfg.selectedLoras) ? cfg.selectedLoras.length : 0})` : base;
@@ -2040,10 +2040,12 @@ function applyEnginePreset(preset) {
   const warnings = [];
   if (preset.engine === 'comfy') {
     const c = state.settings.comfy;
-    let targetWfId = cfg.workflowId || 'builtin_sdxl';
-    if (targetWfId !== 'builtin_sdxl' && !state.workflows.some((w) => w.id === targetWfId)) {
-      targetWfId = 'builtin_sdxl';
-      warnings.push('原自定义工作流已删除，已回退到内置工作流');
+    let targetWfId = cfg.workflowId && cfg.workflowId !== 'builtin_sdxl' ? cfg.workflowId : '';
+    if (targetWfId && !state.workflows.some((w) => w.id === targetWfId)) {
+      targetWfId = state.workflows[0]?.id || '';
+      warnings.push(targetWfId ? '原工作流已删除，已切换至首个可用工作流' : '原工作流已删除，请重新导入工作流');
+    } else if (!targetWfId && state.workflows.length) {
+      targetWfId = state.workflows[0].id;
     }
     c.workflowId = targetWfId;
     c.checkpoint = cfg.checkpoint || '';
@@ -4787,14 +4789,14 @@ function bindEvents() {
   $('studio-comfy-workflow').addEventListener('change', (e) => { state.settings.comfy.workflowId = e.target.value; updateDeleteWorkflowBtn(); persistComfySettings(); renderEnginePresetStrip(); });
   $('btn-delete-comfy-wf').addEventListener('click', async () => {
     const id = $('studio-comfy-workflow').value;
-    if (!id || id === 'builtin_sdxl') return;
+    if (!id) return;
     await db.deleteWorkflow(id);
     state.workflows = await db.listWorkflows();
-    state.settings.comfy.workflowId = 'builtin_sdxl';
+    state.settings.comfy.workflowId = state.workflows[0]?.id || '';
     await persistComfySettings();
     renderWorkflowSelect();
     renderEnginePresetStrip();
-    showToast('已删除该自定义工作流');
+    showToast('已删除该工作流');
   });
   $('studio-comfy-model').addEventListener('change', (e) => { const { type, name } = decodeComfyModelValue(e.target.value); state.settings.comfy.checkpoint = name; state.settings.comfy.baseModelType = type; persistComfySettings(); renderEnginePresetStrip(); });
   $('studio-comfy-sampler').addEventListener('change', (e) => { state.settings.comfy.sampler = e.target.value; persistComfySettings(); renderEnginePresetStrip(); });
@@ -4868,6 +4870,7 @@ function bindEvents() {
       state.settings.comfy.workflowId = saved.id;
       await persistComfySettings();
       renderWorkflowSelect();
+      renderEnginePresetStrip();
       showToast(`已导入并切换到工作流「${saved.name}」`);
     } catch (err) {
       showToast(err?.message || '导入失败：请选择 ComfyUI 导出的有效 API JSON 文件', 5200);
@@ -6118,6 +6121,9 @@ async function init() {
   state.ocs = await db.listOCs();
   state.gallery = await db.listGallery();
   state.workflows = await db.listWorkflows();
+  if (!state.workflows.some((w) => w.id === state.settings.comfy.workflowId)) {
+    state.settings.comfy.workflowId = state.workflows[0]?.id || '';
+  }
 
   if (state.ocs.length > 0) {
     state.selectedOcId = state.ocs[0].id;
