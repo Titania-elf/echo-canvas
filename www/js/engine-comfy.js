@@ -330,8 +330,7 @@ export async function fetchLoraManagerRecipes(serverUrl, { search = '', baseMode
             negativePrompt: String(gen.negative_prompt || gen.negativePrompt || r.negative_prompt || '').trim(),
             steps: Number(gen.steps) || null,
             cfg: Number(gen.cfg_scale ?? gen.cfg) || null,
-            sampler: String(gen.sampler || gen.sampler_name || '').trim(),
-            scheduler: String(gen.scheduler || '').trim(),
+            ...normalizeComfySamplerAndScheduler(gen.sampler || gen.sampler_name || '', gen.scheduler || ''),
             checkpoint: String(r.checkpoint?.file_name || r.checkpoint?.name || gen.checkpoint || gen.model || '').trim(),
             tags: Array.isArray(r.tags) ? r.tags : [],
           };
@@ -343,6 +342,91 @@ export async function fetchLoraManagerRecipes(serverUrl, { search = '', baseMode
   throw new Error(lastErr ? `未能读取到 LoRA Manager 配方，请确认电脑端已安装并启用 ComfyUI-Lora-Manager（${lastErr.message}）` : '未能读取到 LoRA Manager 配方列表');
 }
 
+const COMFY_SCHEDULER_ALIASES = [
+  ['sgm_uniform', /\s+(?:sgm[\s_-]*uniform)$/i],
+  ['ddim_uniform', /\s+(?:ddim[\s_-]*uniform)$/i],
+  ['kl_optimal', /\s+(?:kl[\s_-]*optimal)$/i],
+  ['linear_quadratic', /\s+(?:linear[\s_-]*quadratic)$/i],
+  ['karras', /\s+karras$/i],
+  ['exponential', /\s+exponential$/i],
+  ['simple', /\s+simple$/i],
+  ['normal', /\s+normal$/i],
+  ['beta', /\s+beta$/i],
+];
+
+const COMFY_SAMPLER_MAP = {
+  'euler': 'euler',
+  'euler a': 'euler_ancestral',
+  'euler ancestral': 'euler_ancestral',
+  'euler_a': 'euler_ancestral',
+  'heun': 'heun',
+  'heunpp2': 'heunpp2',
+  'dpm2': 'dpm_2',
+  'dpm2 a': 'dpm_2_ancestral',
+  'dpm2 ancestral': 'dpm_2_ancestral',
+  'lms': 'lms',
+  'dpm fast': 'dpm_fast',
+  'dpm adaptive': 'dpm_adaptive',
+  'dpm++ 2s a': 'dpmpp_2s_ancestral',
+  'dpm++ 2s ancestral': 'dpmpp_2s_ancestral',
+  'dpm++ sde': 'dpmpp_sde',
+  'dpm++ sde gpu': 'dpmpp_sde_gpu',
+  'dpm++ 2m': 'dpmpp_2m',
+  'dpm++ 2m sde': 'dpmpp_2m_sde',
+  'dpm++ 2m sde gpu': 'dpmpp_2m_sde_gpu',
+  'dpm++ 3m sde': 'dpmpp_3m_sde',
+  'dpm++ 3m sde gpu': 'dpmpp_3m_sde_gpu',
+  'ddim': 'ddim',
+  'ddpm': 'ddpm',
+  'lcm': 'lcm',
+  'unipc': 'uni_pc',
+  'uni pc': 'uni_pc',
+  'uni_pc': 'uni_pc',
+  'uni_pc_bh2': 'uni_pc_bh2',
+  'ipndm': 'ipndm',
+  'ipndm_v': 'ipndm_v',
+  'deis': 'deis',
+  'res multistep': 'res_multistep',
+  'res_multistep': 'res_multistep',
+  'er sde': 'er_sde',
+  'er_sde': 'er_sde',
+};
+
+export function normalizeComfySamplerAndScheduler(rawSampler = '', rawScheduler = '', allowedSamplers = [], allowedSchedulers = []) {
+  let s = String(rawSampler || '').trim();
+  let sch = String(rawScheduler || '').trim();
+
+  if (s) {
+    for (const [schVal, re] of COMFY_SCHEDULER_ALIASES) {
+      if (re.test(s)) {
+        s = s.replace(re, '').trim();
+        if (!sch) sch = schVal;
+        break;
+      }
+    }
+    const lower = s.toLowerCase().replace(/\s+/g, ' ');
+    if (COMFY_SAMPLER_MAP[lower]) {
+      s = COMFY_SAMPLER_MAP[lower];
+    } else if (/^[A-Za-z0-9_+ -]+$/.test(s)) {
+      s = lower.replace(/\+\+/g, 'pp').replace(/[\s-]+/g, '_');
+    }
+  }
+
+  if (sch) {
+    sch = sch.toLowerCase().replace(/[\s-]+/g, '_');
+  }
+
+  if (Array.isArray(allowedSamplers) && allowedSamplers.length && s && !allowedSamplers.includes(s)) {
+    const ci = allowedSamplers.find((x) => x.toLowerCase() === s.toLowerCase());
+    s = ci || '';
+  }
+  if (Array.isArray(allowedSchedulers) && allowedSchedulers.length && sch && !allowedSchedulers.includes(sch)) {
+    const ci = allowedSchedulers.find((x) => x.toLowerCase() === sch.toLowerCase());
+    sch = ci || '';
+  }
+
+  return { sampler: s, scheduler: sch };
+}
 export function formatLoraManagerSyntax(selectedLoras = []) {
   return selectedLoras.filter((l) => l && l.enabled !== false && (l.fileName || l.rawFileName || l.name)).map((l) => {
     const name = stripExt(l.fileName || l.rawFileName || l.name);
@@ -490,6 +574,12 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
   const cfg = Number(comfyConfig.cfg) || 6.5;
   const finalSeed = seed && Number(seed) > 0 ? Number(seed) : Math.floor(Math.random() * 2147483647);
   const selectedLoras = Array.isArray(comfyConfig.selectedLoras) ? comfyConfig.selectedLoras : [];
+  const normSample = normalizeComfySamplerAndScheduler(
+    comfyConfig.sampler || '',
+    comfyConfig.scheduler || '',
+    comfyConfig.cachedSamplers || [],
+    comfyConfig.cachedSchedulers || []
+  );
   let promptGraph;
   if (customWorkflowJson) {
     promptGraph = injectCustomWorkflow(customWorkflowJson, {
@@ -498,7 +588,7 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
       selectedLoras, overrideWorkflowLoras: selectedLoras.length > 0,
       positive: positivePrompt.trim(), negative: (negativePrompt || '').trim(),
       width, height, steps, cfg, seed: finalSeed,
-      sampler: comfyConfig.sampler || '', scheduler: comfyConfig.scheduler || '',
+      sampler: normSample.sampler || '', scheduler: normSample.scheduler || '',
     });
   } else {
     let ckpt = (comfyConfig.checkpoint || '').trim();
@@ -513,7 +603,7 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
       positive: positivePrompt.trim(),
       negative: (negativePrompt || 'lowres, bad anatomy, bad hands, worst quality, low quality, blurry').trim(),
       width, height, steps, cfg, seed: finalSeed,
-      sampler: comfyConfig.sampler || 'euler_ancestral', scheduler: comfyConfig.scheduler || 'normal',
+      sampler: normSample.sampler || 'euler_ancestral', scheduler: normSample.scheduler || 'normal',
     });
   }
   onProgress('已提交生图任务至本地 ComfyUI...');
