@@ -1110,12 +1110,20 @@ function renderWorkshopSelectors() {
   const skillList = $('ws-skill-options-list');
   if (skillList) {
     const items = [
-      { id: '', name: '自由对话', desc: '不挂载特定技能，按默认反推与写词规则交流' },
-      ...state.promptSkills.map((s) => ({ id: s.id, name: s.name, desc: (s.content || '').trim().slice(0, 48) || '自定义提示词技能' })),
+      { id: '', name: '自由对话', desc: '不固定技能；一键反推时自动使用「默认反推」技能', isDefaultReverse: false },
+      ...state.promptSkills.map((s) => ({
+        id: s.id,
+        name: s.name,
+        desc: (s.content || '').trim().slice(0, 48) || '自定义提示词技能',
+        isDefaultReverse: s.id === state.defaultVisionSkillId,
+      })),
     ];
     skillList.innerHTML = items.map((s) => `
       <button type="button" class="ws-skill-opt ${state.workshopSkillId === s.id ? 'active' : ''}" data-ws-skill="${escapeHtml(s.id)}">
-        <span class="ws-skill-opt-top"><span>${escapeHtml(s.name)}</span>${state.workshopSkillId === s.id ? '<span>✓</span>' : ''}</span>
+        <span class="ws-skill-opt-top">
+          <span class="ws-skill-opt-name">${escapeHtml(s.name)}${s.isDefaultReverse ? '<span class="ws-skill-def-tag">默认反推</span>' : ''}</span>
+          ${state.workshopSkillId === s.id ? '<span>✓</span>' : ''}
+        </span>
         <span class="ws-skill-opt-desc">${escapeHtml(s.desc)}</span>
       </button>`).join('');
     skillList.querySelectorAll('[data-ws-skill]').forEach((btn) => {
@@ -1502,11 +1510,24 @@ function scheduleWorkshopStreamRender(targetMsg) {
 
 function buildWorkshopSystemPrompt({ isReverse = false } = {}) {
   const parts = [];
-  const skill = state.promptSkills.find((s) => s.id === state.workshopSkillId);
-  if (skill && skill.content?.trim()) parts.push(skill.content.trim());
+  const selectedSkill = state.promptSkills.find((s) => s.id === state.workshopSkillId);
+  const defaultReverseSkill = state.promptSkills.find((s) => s.id === state.defaultVisionSkillId);
 
   const oc = getWorkshopOc();
   const outfit = getWorkshopOutfit(oc);
+
+  if (selectedSkill && selectedSkill.content?.trim()) {
+    // 手动选定了技能时，严格只按当前技能执行，不再额外叠加隐藏反推词
+    parts.push(selectedSkill.content.trim());
+  } else if (isReverse) {
+    // 自由对话下触发反推：优先用用户标为「默认反推」的技能，未设置时用极简基础指令兜底
+    if (defaultReverseSkill && defaultReverseSkill.content?.trim()) {
+      parts.push(defaultReverseSkill.content.trim());
+    } else {
+      parts.push(oc ? DEFAULT_WS_REVERSE_OC : DEFAULT_WS_REVERSE_PURE);
+    }
+  }
+
   if (oc) {
     const ocLines = [
       `当前挂载的原创角色（OC）：${oc.name}`,
@@ -1520,9 +1541,6 @@ function buildWorkshopSystemPrompt({ isReverse = false } = {}) {
     parts.push(ocLines.filter(Boolean).join('\n'));
   }
 
-  if (isReverse) {
-    parts.push(oc ? getWorkshopReversePrompt('oc') : getWorkshopReversePrompt('pure'));
-  }
   return parts.join('\n\n');
 }
 
@@ -1893,15 +1911,29 @@ async function sendWorkshopMessage(opts = {}) {
 
 const DEFAULT_WS_REVERSE_OC = '任务：请分析用户发送的参考图，提取其构图、镜头角度、动作姿态、光影氛围与背景环境，并将画面主体自然替换为上述挂载的 OC（按服装要求处理衣装），直接融合输出一段完整、连贯、可直接用于 AI 绘图的英文提示词，并用 ```text 代码块包住最终提示词，代码块外可附 1-2 句简短中文说明。';
 const DEFAULT_WS_REVERSE_PURE = '任务：请分析用户发送的参考图，提取其主体特征、服装、构图、镜头、动作、光影与背景氛围，输出一段完整、可直接用于 AI 绘图的英文提示词，并用 ```text 代码块包住最终提示词，代码块外可附 1-2 句简短中文说明。';
-const pmState = { tab: 'reverse', selectedId: 'rev_oc', mobileEditorOpen: false, skillSearch: '' };
+const pmState = { selectedId: '', mobileEditorOpen: false, skillSearch: '' };
 
-function getWorkshopReversePrompt(kind) {
-  return kind === 'oc'
-    ? ((state.settings?.workshopReverseOcPrompt || '').trim() || DEFAULT_WS_REVERSE_OC)
-    : ((state.settings?.workshopReversePurePrompt || '').trim() || DEFAULT_WS_REVERSE_PURE);
+function migrateLegacyReversePromptsToSkills(legacyOc = '', legacyPure = '') {
+  const migrated = [];
+  const cleanOc = String(legacyOc || '').trim();
+  const cleanPure = String(legacyPure || '').trim();
+  if (cleanOc && cleanOc !== DEFAULT_WS_REVERSE_OC && !state.promptSkills.some((s) => (s.content || '').trim() === cleanOc)) {
+    const item = { id: `skill_rev_oc_${Date.now()}`, name: '原反推并融合规则', content: cleanOc };
+    state.promptSkills.unshift(item);
+    migrated.push(item);
+  }
+  if (cleanPure && cleanPure !== DEFAULT_WS_REVERSE_PURE && !state.promptSkills.some((s) => (s.content || '').trim() === cleanPure)) {
+    const item = { id: `skill_rev_pure_${Date.now() + 1}`, name: '原纯画面反推规则', content: cleanPure };
+    state.promptSkills.unshift(item);
+    migrated.push(item);
+  }
+  if (migrated.length && !state.defaultVisionSkillId) {
+    state.defaultVisionSkillId = migrated[0].id;
+  }
+  return migrated.length > 0;
 }
-function openPromptManager(initialTab = 'reverse') {
-  pmState.tab = initialTab === 'skills' ? 'skills' : 'reverse';
+
+function openPromptManager() {
   pmState.mobileEditorOpen = false;
   pmEnsureSelection();
   renderPromptManager();
@@ -1917,17 +1949,11 @@ function pmGetFilteredSkills() {
   return state.promptSkills.filter((s) => !q || (s.name || '').toLowerCase().includes(q) || (s.content || '').toLowerCase().includes(q));
 }
 function pmEnsureSelection() {
-  if (pmState.tab === 'reverse') {
-    if (pmState.selectedId !== 'rev_oc' && pmState.selectedId !== 'rev_pure') pmState.selectedId = 'rev_oc';
-    return;
-  }
   const list = pmGetFilteredSkills();
   pmState.selectedId = list.some((s) => s.id === pmState.selectedId) ? pmState.selectedId : (list[0]?.id || '');
 }
 function renderPromptManager() {
-  if ($('ws-pm-cnt-reverse')) $('ws-pm-cnt-reverse').textContent = '2';
   if ($('ws-pm-cnt-skills')) $('ws-pm-cnt-skills').textContent = String(state.promptSkills.length);
-  document.querySelectorAll('#ws-prompt-manager [data-pm-tab]').forEach((b) => b.classList.toggle('active', b.dataset.pmTab === pmState.tab));
   pmRenderToolbar();
   pmRenderList();
   pmRenderEditor();
@@ -1935,10 +1961,6 @@ function renderPromptManager() {
 function pmRenderToolbar() {
   const bar = $('ws-pm-toolbar');
   if (!bar) return;
-  if (pmState.tab === 'reverse') {
-    bar.innerHTML = '<div style="font-size:12px;color:var(--faint);line-height:1.45;">点选下方任意一条反推规则即可自由修改，改乱了随时可点「恢复默认」。</div>';
-    return;
-  }
   bar.innerHTML = `<div class="ws-pm-toolbar-row"><input type="text" class="ws-pm-search" id="input-ws-pm-search" placeholder="搜索技能名称或规则…" value="${escapeHtml(pmState.skillSearch)}" /></div><div class="ws-pm-toolbar-row"><button type="button" class="btn-soft sm" id="btn-ws-pm-import-skill" style="flex:1;">+ 导入 .md / .txt</button><button type="button" class="btn-primary sm" id="btn-ws-pm-new-skill" style="flex:1;">+ 新建技能</button></div>`;
   $('input-ws-pm-search')?.addEventListener('input', (e) => { pmState.skillSearch = e.target.value; pmRenderList(); });
   $('btn-ws-pm-import-skill')?.addEventListener('click', () => $('input-ws-pm-import-skill')?.click());
@@ -1956,40 +1978,27 @@ function pmRenderToolbar() {
 function pmRenderList() {
   const box = $('ws-pm-list');
   if (!box) return;
-  if (pmState.tab === 'reverse') {
-    const rules = [
-      { id: 'rev_oc', title: '反推并融合角色', badge: '挂载 OC 时生效', cls: 'oc', desc: '挂载角色后点「反推并融合」时自动附带角色外貌、衣装与这套规则。', len: getWorkshopReversePrompt('oc').length },
-      { id: 'rev_pure', title: '纯画面反推', badge: '未挂载 OC 时生效', cls: 'neutral', desc: '不挂载角色时点「一键反推」按这套规则客观还原画面。', len: getWorkshopReversePrompt('pure').length },
-    ];
-    box.innerHTML = rules.map((r) => `
-      <div class="ws-pm-card ${pmState.selectedId === r.id ? 'selected' : ''}" data-pm-select="${r.id}">
-        <div class="ws-pm-card-head"><span class="ws-pm-card-title">${r.title}</span><span class="ws-pm-badge ${r.cls}">${r.badge}</span></div>
-        <div class="ws-pm-card-excerpt">${r.desc}</div>
-        <div class="ws-pm-card-foot"><span>${r.len} 字</span><span class="ws-pm-mini primary">编辑规则</span></div>
-      </div>`).join('');
-  } else {
-    const list = pmGetFilteredSkills();
-    if (!list.length) {
-      box.innerHTML = `<div class="empty-state" style="padding:36px 14px;">${state.promptSkills.length ? '没有匹配的技能' : '技能库还是空的。<br/>点上方「新建技能」或「导入 .md / .txt」添加你自己的写词规则。'}</div>`;
-      return;
-    }
-    box.innerHTML = list.map((s) => {
-      const isDef = s.id === state.defaultVisionSkillId;
-      return `
-        <div class="ws-pm-card ${pmState.selectedId === s.id ? 'selected' : ''}" data-pm-select="${escapeHtml(s.id)}">
-          <div class="ws-pm-card-head"><span class="ws-pm-card-title">${escapeHtml(s.name)}</span><span class="ws-pm-badge ${isDef ? 'ok' : 'neutral'}">${isDef ? '工坊默认' : '技能'}</span></div>
-          <div class="ws-pm-card-excerpt">${escapeHtml(s.content || '（尚未填写提示词内容）')}</div>
-          <div class="ws-pm-card-foot">
-            <span>${(s.content || '').length} 字</span>
-            <div class="ws-pm-card-acts">
-              <button type="button" class="ws-pm-mini" data-pm-use="${escapeHtml(s.id)}">立即使用</button>
-              <button type="button" class="ws-pm-mini" data-pm-dup="${escapeHtml(s.id)}">复制</button>
-              <span class="ws-pm-mini primary">编辑</span>
-            </div>
-          </div>
-        </div>`;
-    }).join('');
+  const list = pmGetFilteredSkills();
+  if (!list.length) {
+    box.innerHTML = `<div class="empty-state" style="padding:36px 14px;">${state.promptSkills.length ? '没有匹配的技能' : '技能库还是空的。<br/>点上方「新建技能」或「导入 .md / .txt」添加你自己的写词或反推规则。'}</div>`;
+    return;
   }
+  box.innerHTML = list.map((s) => {
+    const isDef = s.id === state.defaultVisionSkillId;
+    return `
+      <div class="ws-pm-card ${pmState.selectedId === s.id ? 'selected' : ''}" data-pm-select="${escapeHtml(s.id)}">
+        <div class="ws-pm-card-head"><span class="ws-pm-card-title">${escapeHtml(s.name)}</span><span class="ws-pm-badge ${isDef ? 'ok' : 'neutral'}">${isDef ? '默认反推' : '技能'}</span></div>
+        <div class="ws-pm-card-excerpt">${escapeHtml(s.content || '（尚未填写提示词内容）')}</div>
+        <div class="ws-pm-card-foot">
+          <span>${(s.content || '').length} 字</span>
+          <div class="ws-pm-card-acts">
+            <button type="button" class="ws-pm-mini" data-pm-use="${escapeHtml(s.id)}">立即使用</button>
+            <button type="button" class="ws-pm-mini" data-pm-dup="${escapeHtml(s.id)}">复制</button>
+            <span class="ws-pm-mini primary">编辑</span>
+          </div>
+        </div>
+      </div>`;
+  }).join('');
   box.querySelectorAll('[data-pm-select]').forEach((card) => {
     card.addEventListener('click', (e) => {
       if (e.target.closest('button')) return;
@@ -2031,45 +2040,6 @@ function pmRenderEditor() {
   if (!pane || !body || !foot) return;
   pane.classList.toggle('mobile-open', pmState.mobileEditorOpen);
 
-  if (pmState.tab === 'reverse') {
-    const isOc = pmState.selectedId !== 'rev_pure';
-    const content = getWorkshopReversePrompt(isOc ? 'oc' : 'pure');
-    $('ws-pm-editor-title').textContent = isOc ? '反推并融合角色' : '纯画面反推';
-    $('ws-pm-editor-badge').textContent = isOc ? '挂载 OC 时生效' : '未挂载 OC 时生效';
-    body.innerHTML = `
-      <div class="ws-pm-var-strip">
-        <div class="ws-pm-var-title">执行反推时会自动附带以下上下文（无需手写）：</div>
-        ${isOc
-          ? '<span class="ws-pm-var-chip accent">当前挂载 OC 外貌词</span><span class="ws-pm-var-chip accent">选定衣装设定</span><span class="ws-pm-var-chip">沿用参考图服装开关</span><span class="ws-pm-var-chip">当前工坊技能</span>'
-          : '<span class="ws-pm-var-chip accent">参考图画面</span><span class="ws-pm-var-chip">当前工坊技能</span>'}
-      </div>
-      <div class="field-group">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <label class="field-label" for="ed-ws-pm-rev">反推系统指令</label>
-          <span class="hint-text" id="ws-pm-char-cnt">${content.length} 字</span>
-        </div>
-        <textarea class="ws-pm-textarea" id="ed-ws-pm-rev">${escapeHtml(content)}</textarea>
-      </div>`;
-    foot.innerHTML = `<button type="button" class="btn-soft sm" id="btn-ws-pm-rev-reset">恢复默认</button><button type="button" class="btn-primary sm" id="btn-ws-pm-rev-save">保存规则</button>`;
-    $('ed-ws-pm-rev')?.addEventListener('input', (e) => { if ($('ws-pm-char-cnt')) $('ws-pm-char-cnt').textContent = `${e.target.value.length} 字`; });
-    $('btn-ws-pm-rev-reset')?.addEventListener('click', async () => {
-      if (isOc) state.settings.workshopReverseOcPrompt = '';
-      else state.settings.workshopReversePurePrompt = '';
-      await saveSettings(state.settings);
-      renderPromptManager();
-      showToast('已恢复默认反推提示词');
-    });
-    $('btn-ws-pm-rev-save')?.addEventListener('click', async () => {
-      const val = ($('ed-ws-pm-rev')?.value || '').trim();
-      if (isOc) state.settings.workshopReverseOcPrompt = val;
-      else state.settings.workshopReversePurePrompt = val;
-      await saveSettings(state.settings);
-      pmRenderList();
-      showToast('已保存反推提示词规则');
-    });
-    return;
-  }
-
   const skill = state.promptSkills.find((s) => s.id === pmState.selectedId);
   if (!skill) {
     $('ws-pm-editor-title').textContent = '工坊技能';
@@ -2080,11 +2050,17 @@ function pmRenderEditor() {
   }
   const isDef = skill.id === state.defaultVisionSkillId;
   $('ws-pm-editor-title').textContent = skill.name || '编辑技能';
-  $('ws-pm-editor-badge').textContent = isDef ? '工坊默认' : '自定义技能';
+  $('ws-pm-editor-badge').textContent = isDef ? '默认反推' : '自定义技能';
   body.innerHTML = `
+    <div class="ws-pm-var-strip">
+      <div class="ws-pm-var-title">挂载角色时会自动附带以下上下文（写反推或写词技能时无需重复手写）：</div>
+      <span class="ws-pm-var-chip accent">当前挂载 OC 外貌词</span>
+      <span class="ws-pm-var-chip accent">选定衣装设定</span>
+      <span class="ws-pm-var-chip">沿用参考图服装开关</span>
+    </div>
     <div class="field-group">
       <label class="field-label" for="ed-ws-pm-sk-name">技能名称</label>
-      <input type="text" class="input" id="ed-ws-pm-sk-name" value="${escapeHtml(skill.name || '')}" placeholder="如：NAI 4.5 写词、厚涂光影反推" />
+      <input type="text" class="input" id="ed-ws-pm-sk-name" value="${escapeHtml(skill.name || '')}" placeholder="如：NAI 标签反推、Anima 自然语言写词" />
     </div>
     <div class="field-group">
       <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -2094,7 +2070,7 @@ function pmRenderEditor() {
       <textarea class="ws-pm-textarea" id="ed-ws-pm-sk-content" placeholder="写下你希望 AI 遵守的反推规则、标签格式或输出要求…">${escapeHtml(skill.content || '')}</textarea>
     </div>
     <label class="ws-pm-toggle">
-      <div><strong>设为工坊默认技能</strong><span>开启后打开提示词工坊时将自动选用这套技能</span></div>
+      <div><strong>设为默认反推技能</strong><span>未手动选定技能时，点「一键反推」或从图站跳转反推将自动使用这套技能</span></div>
       <input type="checkbox" id="ed-ws-pm-sk-def" ${isDef ? 'checked' : ''} />
     </label>`;
   foot.innerHTML = `<button type="button" class="btn-danger sm" id="btn-ws-pm-sk-del">删除技能</button><button type="button" class="btn-primary sm" id="btn-ws-pm-sk-save">保存技能</button>`;
@@ -4826,24 +4802,16 @@ function bindEvents() {
 
   $('btn-ws-open-prompt-manager')?.addEventListener('click', () => {
     $('ws-skill-popover')?.classList.remove('open');
-    openPromptManager('reverse');
+    openPromptManager();
   });
   $('btn-open-skill-manager')?.addEventListener('click', () => {
     $('ws-skill-popover')?.classList.remove('open');
-    openPromptManager('skills');
+    openPromptManager();
   });
   $('btn-ws-close-pm')?.addEventListener('click', closePromptManager);
   $('btn-ws-pm-back')?.addEventListener('click', () => {
     pmState.mobileEditorOpen = false;
     pmRenderEditor();
-  });
-  document.querySelectorAll('#ws-prompt-manager [data-pm-tab]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      pmState.tab = btn.dataset.pmTab;
-      pmState.mobileEditorOpen = false;
-      pmEnsureSelection();
-      renderPromptManager();
-    });
   });
   $('input-ws-pm-import-skill')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
@@ -4854,7 +4822,6 @@ function bindEvents() {
       const item = { id: `skill_${Date.now()}`, name: parsed.name, content: parsed.content };
       state.promptSkills.unshift(item);
       await persistPromptSkills();
-      pmState.tab = 'skills';
       pmState.selectedId = item.id;
       pmState.mobileEditorOpen = true;
       renderWorkshopSelectors();
@@ -4867,8 +4834,6 @@ function bindEvents() {
   });
   $('btn-ws-pm-export-backup')?.addEventListener('click', () => {
     const payload = JSON.stringify({
-      workshopReverseOcPrompt: state.settings.workshopReverseOcPrompt || '',
-      workshopReversePurePrompt: state.settings.workshopReversePurePrompt || '',
       promptSkills: state.promptSkills,
       defaultVisionSkillId: state.defaultVisionSkillId || '',
     }, null, 2);
@@ -4876,10 +4841,10 @@ function bindEvents() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'echo-canvas-prompts-backup.json';
+    a.download = 'echo-canvas-skills-backup.json';
     a.click();
     URL.revokeObjectURL(url);
-    showToast('已导出全部提示词配置');
+    showToast('已导出全部技能配置');
   });
   $('btn-ws-pm-import-backup')?.addEventListener('click', () => $('input-ws-pm-import-backup')?.click());
   $('input-ws-pm-import-backup')?.addEventListener('change', async (e) => {
@@ -4887,17 +4852,15 @@ function bindEvents() {
     if (!file) return;
     try {
       const data = JSON.parse(await file.text());
-      if (typeof data.workshopReverseOcPrompt === 'string') state.settings.workshopReverseOcPrompt = data.workshopReverseOcPrompt;
-      if (typeof data.workshopReversePurePrompt === 'string') state.settings.workshopReversePurePrompt = data.workshopReversePurePrompt;
       if (Array.isArray(data.promptSkills)) state.promptSkills = data.promptSkills;
       if (typeof data.defaultVisionSkillId === 'string') state.defaultVisionSkillId = data.defaultVisionSkillId;
-      await saveSettings(state.settings);
+      migrateLegacyReversePromptsToSkills(data.workshopReverseOcPrompt, data.workshopReversePurePrompt);
       await persistPromptSkills();
       pmEnsureSelection();
       renderWorkshopSelectors();
       renderWorkshopMessages();
       renderPromptManager();
-      showToast('已导入提示词配置备份');
+      showToast('已导入技能库备份');
     } catch {
       showToast('备份文件格式不正确');
     }
@@ -7555,8 +7518,11 @@ async function init() {
   state.shareAutoGenerate = Boolean(savedShareAutoGen);
   if (savedBridge && typeof savedBridge === 'object') state.echoBridge = { url: savedBridge.url || '', autoGenerate: savedBridge.autoGenerate !== false };
   if (savedReversePrompts && typeof savedReversePrompts === 'object') {
-    state.settings.workshopReverseOcPrompt = savedReversePrompts.oc || '';
-    state.settings.workshopReversePurePrompt = savedReversePrompts.pure || '';
+    const didMigrate = migrateLegacyReversePromptsToSkills(savedReversePrompts.oc, savedReversePrompts.pure);
+    if (didMigrate) {
+      await persistPromptSkills();
+    }
+    await db.setSetting('workshop_reverse_prompts', null).catch(() => {});
   }
   state.workshopSessions = Array.isArray(savedWorkshopSessions)
     ? savedWorkshopSessions.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
