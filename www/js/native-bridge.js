@@ -17,6 +17,10 @@ export function isNativeAndroid() {
   return Boolean(window.Capacitor?.isNativePlatform?.());
 }
 
+export function hasNativeHttp() {
+  return Boolean(getCapHttp());
+}
+
 export function uint8ToBase64(bytes) {
   let binary = '';
   const chunkSize = 0x8000;
@@ -27,7 +31,15 @@ export function uint8ToBase64(bytes) {
 }
 
 export function base64ToUint8(base64) {
-  const pure = base64.includes(',') ? base64.split(',')[1] : base64;
+  const raw = String(base64 || '');
+  const commaIdx = raw.indexOf(',');
+  let pure = (commaIdx >= 0 ? raw.slice(commaIdx + 1) : raw).replace(/\s+/g, '');
+  if (pure.includes('-') || pure.includes('_')) {
+    pure = pure.replace(/-/g, '+').replace(/_/g, '/');
+  }
+  const pad = pure.length % 4;
+  if (pad === 2) pure += '==';
+  else if (pad === 3) pure += '=';
   const binary = atob(pure);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
@@ -38,6 +50,75 @@ export function base64ToUint8(base64) {
 
 export function bytesToDataUrl(bytes, mime = 'image/png') {
   return `data:${mime};base64,${uint8ToBase64(bytes)}`;
+}
+
+function getHeaderCaseInsensitive(headers, name) {
+  if (!headers) return '';
+  const target = String(name || '').toLowerCase();
+  if (typeof headers.get === 'function') {
+    return String(headers.get(name) || headers.get(target) || '');
+  }
+  if (typeof headers === 'object') {
+    for (const [k, v] of Object.entries(headers)) {
+      if (String(k).toLowerCase() === target) {
+        return Array.isArray(v) ? String(v[0] || '') : String(v || '');
+      }
+    }
+  }
+  return '';
+}
+
+export function detectMediaMime(bytes, headerContentType = '', url = '') {
+  if (bytes && bytes.length >= 4) {
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) return 'image/gif';
+    if (bytes[0] === 0x42 && bytes[1] === 0x4d) return 'image/bmp';
+    if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'video/webm';
+    if (
+      bytes.length >= 12
+      && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+      && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+    ) {
+      return 'image/webp';
+    }
+    if (
+      bytes.length >= 12
+      && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70
+    ) {
+      const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+      if (brand === 'avif' || brand === 'avis' || brand === 'mif1') return 'image/avif';
+      return 'video/mp4';
+    }
+    const headLen = Math.min(bytes.length, 256);
+    let headStr = '';
+    for (let i = 0; i < headLen; i += 1) {
+      const c = bytes[i];
+      if (c === 0) { headStr = ''; break; }
+      headStr += String.fromCharCode(c);
+    }
+    const trimmedHead = headStr.trimStart().toLowerCase();
+    if (trimmedHead.startsWith('<svg') || (trimmedHead.startsWith('<?xml') && trimmedHead.includes('<svg'))) {
+      return 'image/svg+xml';
+    }
+  }
+
+  const cleanHeader = String(headerContentType || '').split(';')[0].trim().toLowerCase();
+  if (cleanHeader && cleanHeader !== 'application/octet-stream') {
+    return cleanHeader;
+  }
+
+  const cleanUrl = String(url || '').split(/[?#]/)[0].toLowerCase();
+  if (cleanUrl.endsWith('.webp')) return 'image/webp';
+  if (cleanUrl.endsWith('.jpg') || cleanUrl.endsWith('.jpeg')) return 'image/jpeg';
+  if (cleanUrl.endsWith('.png')) return 'image/png';
+  if (cleanUrl.endsWith('.gif')) return 'image/gif';
+  if (cleanUrl.endsWith('.avif')) return 'image/avif';
+  if (cleanUrl.endsWith('.bmp')) return 'image/bmp';
+  if (cleanUrl.endsWith('.svg')) return 'image/svg+xml';
+  if (cleanUrl.endsWith('.mp4') || cleanUrl.endsWith('.m4v') || cleanUrl.endsWith('.mov')) return 'video/mp4';
+  if (cleanUrl.endsWith('.webm')) return 'video/webm';
+  return cleanHeader || 'application/octet-stream';
 }
 
 /**
@@ -105,9 +186,9 @@ export async function smartHttpJson({ url, method = 'GET', headers = {}, body = 
 }
 
 /**
- * 发起二进制响应请求（用于接收 NovelAI ZIP 或 ComfyUI PNG）
+ * 发起二进制响应请求并返回元信息（字节数组 + Content-Type + 状态码）
  */
-export async function smartHttpBinary({ url, method = 'GET', headers = {}, body = undefined, timeoutMs = 120000 }) {
+export async function smartHttpBinaryWithMeta({ url, method = 'GET', headers = {}, body = undefined, timeoutMs = 120000 }) {
   const capHttp = getCapHttp();
   if (capHttp) {
     const options = {
@@ -128,17 +209,25 @@ export async function smartHttpBinary({ url, method = 'GET', headers = {}, body 
     if (res.status < 200 || res.status >= 300) {
       let msg = '';
       try {
-        msg = typeof res.data === 'string' ? atob(res.data).slice(0, 220) : JSON.stringify(res.data);
+        msg = typeof res.data === 'string' ? atob(res.data.replace(/\s+/g, '')).slice(0, 220) : JSON.stringify(res.data);
       } catch {
         msg = String(res.data || '').slice(0, 220);
       }
       throw new Error(`生图请求失败 (${res.status})：${msg}`);
     }
+    const contentType = getHeaderCaseInsensitive(res.headers, 'content-type');
     if (typeof res.data === 'string') {
-      return base64ToUint8(res.data);
+      return { bytes: base64ToUint8(res.data), contentType, status: res.status };
     }
     if (res.data instanceof ArrayBuffer) {
-      return new Uint8Array(res.data);
+      return { bytes: new Uint8Array(res.data), contentType, status: res.status };
+    }
+    if (ArrayBuffer.isView(res.data)) {
+      return { bytes: new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength), contentType, status: res.status };
+    }
+    if (typeof Blob !== 'undefined' && res.data instanceof Blob) {
+      const buf = await res.data.arrayBuffer();
+      return { bytes: new Uint8Array(buf), contentType: contentType || res.data.type || '', status: res.status };
     }
     throw new Error('无法解析返回的二进制图片数据');
   }
@@ -163,10 +252,22 @@ export async function smartHttpBinary({ url, method = 'GET', headers = {}, body 
       throw new Error(`生图请求失败 (${res.status})：${errText.slice(0, 220)}`);
     }
     const buf = await res.arrayBuffer();
-    return new Uint8Array(buf);
+    return {
+      bytes: new Uint8Array(buf),
+      contentType: getHeaderCaseInsensitive(res.headers, 'content-type'),
+      status: res.status,
+    };
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * 发起二进制响应请求（用于接收 NovelAI ZIP 或 ComfyUI PNG）
+ */
+export async function smartHttpBinary(params) {
+  const { bytes } = await smartHttpBinaryWithMeta(params);
+  return bytes;
 }
 
 /**

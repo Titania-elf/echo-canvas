@@ -1,14 +1,227 @@
-import { smartHttpJson, smartHttpBinary, bytesToDataUrl } from './native-bridge.js';
+import { smartHttpJson, smartHttpBinary, smartHttpBinaryWithMeta, bytesToDataUrl, detectMediaMime, hasNativeHttp } from './native-bridge.js';
+
+const MAX_COMFY_PREVIEW_CACHE = 240;
+const comfyPreviewCache = new Map(); // url -> { src, mime, isVideo, isObjectUrl }
+const comfyPreviewFailed = new Set(); // url
+const comfyPreviewInFlight = new Map(); // url -> Promise
 
 function normalizeHost(url) {
   return (url || '').trim().replace(/\/+$/, '');
 }
 
-function resolveAssetUrl(host, rawUrl) {
-  const u = (rawUrl || '').trim();
+function isLoopbackHostname(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h === '0.0.0.0' || h === '::1' || h === '127.0.0.1' || /^127\.\d+\.\d+\.\d+$/.test(h);
+}
+
+function isPrivateLanHostname(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (isLoopbackHostname(h)) return true;
+  if (/^10\.\d+\.\d+\.\d+$/.test(h)) return true;
+  if (/^192\.168\.\d+\.\d+$/.test(h)) return true;
+  const m172 = h.match(/^172\.(\d+)\.\d+\.\d+$/);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  return false;
+}
+
+function extractAuthorityHostname(authority) {
+  const clean = String(authority || '').replace(/^[^@]*@/, '');
+  if (clean.startsWith('[')) {
+    const end = clean.indexOf(']');
+    return end >= 0 ? clean.slice(0, end + 1) : clean;
+  }
+  const colon = clean.lastIndexOf(':');
+  return colon >= 0 ? clean.slice(0, colon) : clean;
+}
+
+function encodePathSegmentSafe(seg) {
+  return String(seg).replace(/(%[0-9A-Fa-f]{2})|(%)|([^A-Za-z0-9\-._~!$&'()*+,;=:@%]+)/g, (m, esc, lonePct, unsafe) => {
+    if (esc) return esc;
+    if (lonePct) return '%25';
+    return encodeURIComponent(unsafe);
+  });
+}
+
+function encodeQuerySafe(query) {
+  if (!query) return '';
+  return query.split('&').map((pair) => {
+    const eqIdx = pair.indexOf('=');
+    const enc = (part) => String(part).replace(/(%[0-9A-Fa-f]{2})|(%)|([^A-Za-z0-9\-._~!$'()*+,;:@/?%]+)/g, (m, esc, lonePct, unsafe) => {
+      if (esc) return esc;
+      if (lonePct) return '%25';
+      return encodeURIComponent(unsafe);
+    });
+    if (eqIdx < 0) return enc(pair);
+    return `${enc(pair.slice(0, eqIdx))}=${enc(pair.slice(eqIdx + 1))}`;
+  }).join('&');
+}
+
+function sanitizeRelativePathAndQuery(rawRest) {
+  const qIdx = rawRest.indexOf('?');
+  const rawPath = qIdx >= 0 ? rawRest.slice(0, qIdx) : rawRest;
+  const rawQuery = qIdx >= 0 ? rawRest.slice(qIdx + 1) : '';
+  let normPath = rawPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/{2,}/g, '/');
+  if (!normPath.startsWith('/')) normPath = `/${normPath}`;
+  const encodedPath = normPath.split('/').map((seg, idx) => (idx === 0 ? '' : encodePathSegmentSafe(seg))).join('/');
+  const encodedQuery = rawQuery ? `?${encodeQuerySafe(rawQuery)}` : '';
+  return `${encodedPath}${encodedQuery}`;
+}
+
+export function resolveAssetUrl(host, rawUrl) {
+  const u = String(rawUrl || '').trim();
   if (!u) return '';
-  if (/^https?:\/\//i.test(u) || u.startsWith('data:')) return u;
-  return `${host}${u.startsWith('/') ? '' : '/'}${u}`;
+  if (u.startsWith('data:') || u.startsWith('blob:')) return u;
+  // Ignore bare local filesystem paths (e.g. C:\foo\bar.png or file://...)
+  if (/^[a-zA-Z]:[\\/]/.test(u) || /^file:\/\//i.test(u)) return '';
+
+  const cleanHost = normalizeHost(host);
+  const hostProto = cleanHost.startsWith('https://') ? 'https:' : 'http:';
+
+  if (u.startsWith('//')) {
+    return resolveAssetUrl(cleanHost, `${hostProto}${u}`);
+  }
+
+  const absMatch = u.match(/^(https?:)\/\/([^/?#]+)(.*)$/i);
+  if (absMatch) {
+    const [, proto, authority, rawRest] = absMatch;
+    const hostname = extractAuthorityHostname(authority);
+    const sanitizedRest = rawRest ? sanitizeRelativePathAndQuery(rawRest) : '';
+    const isComfyStaticPath = /^\/(?:loras_static|recipes_static|checkpoints_static|embeddings_static|api\/lm\/|view(?:\?|$))/i.test(sanitizedRest);
+    if (cleanHost && (isLoopbackHostname(hostname) || (isPrivateLanHostname(hostname) && isComfyStaticPath))) {
+      return `${cleanHost}${sanitizedRest}`;
+    }
+    return `${proto.toLowerCase()}//${authority}${sanitizedRest}`;
+  }
+
+  if (!cleanHost) return sanitizeRelativePathAndQuery(u);
+  return `${cleanHost}${sanitizeRelativePathAndQuery(u)}`;
+}
+
+function collectPreviewUrls(host, candidates = []) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of candidates) {
+    const resolved = resolveAssetUrl(host, raw);
+    if (!resolved || seen.has(resolved)) continue;
+    seen.add(resolved);
+    out.push(resolved);
+  }
+  return out;
+}
+
+export function isVideoPreviewUrl(url) {
+  const clean = String(url || '').split(/[?#]/)[0].toLowerCase();
+  return /\.(mp4|webm|mov|m4v)$/.test(clean);
+}
+
+export function getCachedComfyPreview(url) {
+  if (!url) return null;
+  const hit = comfyPreviewCache.get(url);
+  if (!hit) return null;
+  // Refresh LRU order
+  comfyPreviewCache.delete(url);
+  comfyPreviewCache.set(url, hit);
+  return hit;
+}
+
+export function isComfyPreviewFailed(url) {
+  return Boolean(url && comfyPreviewFailed.has(url));
+}
+
+export function clearComfyPreviewCache({ onlyFailed = false } = {}) {
+  comfyPreviewFailed.clear();
+  if (onlyFailed) return;
+  for (const entry of comfyPreviewCache.values()) {
+    if (entry?.isObjectUrl && entry.src && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      try { URL.revokeObjectURL(entry.src); } catch {}
+    }
+  }
+  comfyPreviewCache.clear();
+  comfyPreviewInFlight.clear();
+}
+
+function setComfyPreviewCache(url, entry) {
+  if (!url || !entry) return;
+  if (comfyPreviewCache.has(url)) {
+    const prev = comfyPreviewCache.get(url);
+    if (prev && prev !== entry && prev.isObjectUrl && prev.src && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      try { URL.revokeObjectURL(prev.src); } catch {}
+    }
+    comfyPreviewCache.delete(url);
+  }
+  comfyPreviewCache.set(url, entry);
+  while (comfyPreviewCache.size > MAX_COMFY_PREVIEW_CACHE) {
+    const oldestKey = comfyPreviewCache.keys().next().value;
+    const oldest = comfyPreviewCache.get(oldestKey);
+    comfyPreviewCache.delete(oldestKey);
+    if (oldest?.isObjectUrl && oldest.src && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      try { URL.revokeObjectURL(oldest.src); } catch {}
+    }
+  }
+}
+
+async function fetchSinglePreviewCandidate(targetUrl) {
+  if (!targetUrl) throw new Error('预览图地址为空');
+  if (targetUrl.startsWith('data:') || targetUrl.startsWith('blob:')) {
+    const isVideo = targetUrl.startsWith('data:video/') || isVideoPreviewUrl(targetUrl);
+    return { src: targetUrl, mime: isVideo ? 'video/mp4' : 'image/png', isVideo, isObjectUrl: false };
+  }
+  const headers = hasNativeHttp()
+    ? {
+        Accept: 'image/avif,image/webp,image/apng,image/*,video/*,*/*;q=0.8',
+        'ngrok-skip-browser-warning': '1',
+      }
+    : { Accept: 'image/*,video/*,*/*;q=0.8' };
+  const { bytes, contentType } = await smartHttpBinaryWithMeta({
+    url: targetUrl,
+    method: 'GET',
+    headers,
+    timeoutMs: 15000,
+  });
+  if (!bytes || bytes.length === 0) {
+    throw new Error('预览图响应为空');
+  }
+  const mime = detectMediaMime(bytes, contentType, targetUrl);
+  if (!mime.startsWith('image/') && !mime.startsWith('video/')) {
+    throw new Error(`返回内容不是图片或视频 (${mime || 'unknown'})`);
+  }
+  const isVideo = mime.startsWith('video/');
+  if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    return { src: blobUrl, mime, isVideo, isObjectUrl: true };
+  }
+  return { src: bytesToDataUrl(bytes, mime), mime, isVideo, isObjectUrl: false };
+}
+
+export async function fetchComfyPreviewMedia(primaryUrl, fallbackUrls = []) {
+  const key = String(primaryUrl || '').trim();
+  if (!key) throw new Error('预览图地址为空');
+  const cached = getCachedComfyPreview(key);
+  if (cached) return cached;
+  if (comfyPreviewFailed.has(key)) throw new Error('预览图加载失败');
+  if (comfyPreviewInFlight.has(key)) return comfyPreviewInFlight.get(key);
+
+  const candidates = [key, ...(Array.isArray(fallbackUrls) ? fallbackUrls : [])].filter(Boolean);
+  const task = (async () => {
+    let lastErr = null;
+    for (const candidate of candidates) {
+      try {
+        const media = await fetchSinglePreviewCandidate(candidate);
+        comfyPreviewFailed.delete(key);
+        setComfyPreviewCache(key, media);
+        return media;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    comfyPreviewFailed.add(key);
+    throw lastErr || new Error('预览图加载失败');
+  })().finally(() => {
+    comfyPreviewInFlight.delete(key);
+  });
+
+  comfyPreviewInFlight.set(key, task);
+  return task;
 }
 
 function normalizeTriggerWords(raw) {
@@ -196,6 +409,16 @@ export async function fetchComfyLoras(
           const modelName = String(it.model_name || it.name || stripExt(fileName)).trim();
           const recStrength = Number(it.usage_tips_strength ?? it.strength ?? it.default_strength ?? 0.8);
           const itemFolder = extractLoraFolder(it);
+          const previewCandidates = collectPreviewUrls(host, [
+            it.preview_url,
+            it.previewUrl,
+            it.thumbnail_url,
+            it.thumb_url,
+            it.image_url,
+            it.file_url,
+            typeof it.preview === 'string' ? it.preview : it.preview?.url,
+            it.civitai?.images?.[0]?.url,
+          ]);
           return {
             source: 'lora_manager',
             id: String(it.sha256 || fileName || modelName),
@@ -205,7 +428,8 @@ export async function fetchComfyLoras(
             relPath: String(it.file_path || it.relative_path || '').trim(),
             folder: itemFolder,
             baseModel: String(it.base_model || it.baseModel || '').trim(),
-            previewUrl: resolveAssetUrl(host, it.preview_url || it.previewUrl || it.file_url || ''),
+            previewUrl: previewCandidates[0] || '',
+            previewFallbacks: previewCandidates.slice(1),
             triggerWords: normalizeTriggerWords(it.civitai?.trainedWords || it.trainedWords || it.trigger_words || it.triggerWords),
             favorite: Boolean(it.favorite),
             strength: Number.isFinite(recStrength) && recStrength > 0 ? recStrength : 0.8,
@@ -252,6 +476,7 @@ export async function fetchComfyLoras(
       folder: itemFolder,
       baseModel: '',
       previewUrl: '',
+      previewFallbacks: [],
       triggerWords: [],
       favorite: false,
       strength: 0.8,
@@ -290,19 +515,72 @@ export async function fetchComfyLoras(
   };
 }
 
-export async function fetchLoraManagerRecipes(serverUrl, { search = '', baseModel = '', pageSize = 80 } = {}) {
+function extractRecipeFolder(item) {
+  if (typeof item?.folder === 'string') return normalizeFolderPath(item.folder);
+  const sub = item?.subfolder || item?.sub_folder || item?.directory;
+  if (typeof sub === 'string' && sub.trim()) return normalizeFolderPath(sub);
+  const rel = item?.rel_path || item?.relative_path;
+  if (typeof rel === 'string' && rel.trim()) return getParentFolder(rel);
+  const fp = String(item?.file_path || item?.path || '').replace(/\\/g, '/');
+  const m = fp.match(/(?:^|\/)recipes\/(.+)$/i);
+  if (m) return getParentFolder(m[1]);
+  return '';
+}
+
+export async function fetchComfyRecipeFolders(serverUrl) {
+  const host = normalizeHost(serverUrl);
+  if (!host) return { source: 'none', folders: [] };
+  const endpoints = [
+    '/api/lm/recipes/folders',
+    '/api/lm/recipes/unified-folder-tree',
+    '/api/lm/recipes/folder-tree',
+  ];
+  for (const ep of endpoints) {
+    try {
+      const data = await smartHttpJson({ url: `${host}${ep}`, method: 'GET', timeoutMs: 8000 });
+      if (!data) continue;
+      if (Array.isArray(data)) {
+        const set = flattenFolderTreeObject(data);
+        return { source: 'lora_manager', folders: collectAncestorFolders([...set]) };
+      }
+      if (Array.isArray(data.folders)) {
+        const set = flattenFolderTreeObject(data.folders);
+        return { source: 'lora_manager', folders: collectAncestorFolders([...set]) };
+      }
+      if (Array.isArray(data.data?.folders)) {
+        const set = flattenFolderTreeObject(data.data.folders);
+        return { source: 'lora_manager', folders: collectAncestorFolders([...set]) };
+      }
+      const treeRoot = data.tree || data.folder_tree || data.data?.tree || data.data?.folder_tree || (Array.isArray(data.data) ? data.data : null);
+      if (treeRoot) {
+        const set = flattenFolderTreeObject(treeRoot);
+        return { source: 'lora_manager', folders: collectAncestorFolders([...set]) };
+      }
+    } catch { /* fallback */ }
+  }
+  return { source: 'none', folders: [] };
+}
+
+export async function fetchLoraManagerRecipes(serverUrl, { search = '', folder = '', recursive = true, pageSize = 200 } = {}) {
   const host = normalizeHost(serverUrl);
   if (!host) throw new Error('请先填写 ComfyUI 服务器地址');
+  const normFolder = normalizeFolderPath(folder);
   const params = new URLSearchParams({ page: '1', page_size: String(pageSize) });
   if (search.trim()) params.set('search', search.trim());
-  if (baseModel && baseModel !== 'all') params.set('base_model', baseModel);
+  if (normFolder) {
+    params.set('folder', normFolder);
+    params.set('recursive', recursive ? 'true' : 'false');
+  } else if (!recursive) {
+    params.set('folder', '');
+    params.set('recursive', 'false');
+  }
   let lastErr = null;
   for (const ep of [`/api/lm/recipes?${params}`, `/api/lm/recipes/list?${params}`]) {
     try {
       const data = await smartHttpJson({ url: `${host}${ep}`, method: 'GET', timeoutMs: 12000 });
       const rawItems = Array.isArray(data?.items) ? data.items : Array.isArray(data?.recipes) ? data.recipes : Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : null;
       if (rawItems) {
-        const items = rawItems.map((r) => {
+        const allItems = rawItems.map((r) => {
           const gen = r.gen_params || r.genParams || r.metadata || {};
           const loras = (Array.isArray(r.loras) ? r.loras : []).map((l) => {
             const fn = String(l.file_name || l.filename || l.name || '').trim();
@@ -317,14 +595,28 @@ export async function fetchLoraManagerRecipes(serverUrl, { search = '', baseMode
               clipStrength: Number.isFinite(clipStrength) ? clipStrength : (Number.isFinite(strength) ? strength : 0.8),
               enabled: l.active !== false, missing,
               triggerWords: normalizeTriggerWords(l.trigger_words || l.triggerWords),
-              previewUrl: resolveAssetUrl(host, l.preview_url || ''),
+              previewUrl: resolveAssetUrl(host, l.preview_url || l.previewUrl || l.file_url || ''),
             };
           }).filter(Boolean);
+          const previewCandidates = collectPreviewUrls(host, [
+            r.file_url,
+            r.preview_url,
+            r.previewUrl,
+            r.image_url,
+            r.imageUrl,
+            r.thumbnail_url,
+            r.thumb_url,
+            r.cover_url,
+            r.coverUrl,
+            typeof r.preview === 'string' ? r.preview : r.preview?.url,
+          ]);
           return {
             id: String(r.id || r.fingerprint || r.title || Math.random().toString(36).slice(2)),
             title: String(r.title || r.name || '未命名配方').trim(),
             baseModel: String(r.base_model || r.baseModel || gen.base_model || '').trim(),
-            previewUrl: resolveAssetUrl(host, r.file_url || r.preview_url || r.image_url || ''),
+            folder: extractRecipeFolder(r),
+            previewUrl: previewCandidates[0] || '',
+            previewFallbacks: previewCandidates.slice(1),
             loras,
             prompt: String(gen.prompt || r.prompt || '').trim(),
             negativePrompt: String(gen.negative_prompt || gen.negativePrompt || r.negative_prompt || '').trim(),
@@ -335,7 +627,22 @@ export async function fetchLoraManagerRecipes(serverUrl, { search = '', baseMode
             tags: Array.isArray(r.tags) ? r.tags : [],
           };
         });
-        return { items, total: Number(data?.total ?? items.length) };
+        const discoveredFolders = collectAncestorFolders(allItems.map((x) => x.folder));
+        const hasFolderInfo = allItems.some((x) => x.folder !== '');
+        let items = allItems;
+        if ((normFolder || !recursive) && hasFolderInfo) {
+          items = allItems.filter((x) => {
+            if (!normFolder) return recursive ? true : x.folder === '';
+            return recursive
+              ? x.folder === normFolder || x.folder.startsWith(`${normFolder}/`)
+              : x.folder === normFolder;
+          });
+        }
+        const counts = allItems.reduce((acc, it) => {
+          acc[it.folder] = (acc[it.folder] || 0) + 1;
+          return acc;
+        }, {});
+        return { items, total: Number(data?.total ?? items.length), folders: discoveredFolders, allItemsCountByFolder: counts };
       }
     } catch (err) { lastErr = err; }
   }

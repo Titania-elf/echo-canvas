@@ -1283,11 +1283,29 @@ button {
   overflow: hidden;
   position: relative;
 }
-.lm-card-thumb img {
+.lm-card-thumb img,
+.lm-card-thumb video {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+}
+.comfy-preview-slot {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+.comfy-preview-slot.loading {
+  background: linear-gradient(110deg, var(--surface-soft) 25%, color-mix(in srgb, var(--line) 45%, var(--surface-soft)) 50%, var(--surface-soft) 75%);
+  background-size: 200% 100%;
+  animation: comfy-preview-shimmer 1.4s ease-in-out infinite;
+}
+@keyframes comfy-preview-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
 }
 .lm-card-placeholder {
   font-size: 11px;
@@ -1616,10 +1634,12 @@ button {
   align-items: center;
   justify-content: center;
 }
-.recipe-thumb img {
+.recipe-thumb img,
+.recipe-thumb video {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  display: block;
 }
 .recipe-info {
   flex: 1;
@@ -4044,3 +4064,11 @@ button {
 .ws-pm-footer { padding:10px 14px; background:var(--surface); border-top:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; gap:8px; flex-shrink:0; }
 .ws-pm-footer-note { font-size:11.5px; color:var(--faint); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .ws-pm-footer-btns { display:flex; align-items:center; gap:6px; flex-shrink:0; }
+
+/* OC 立绘：从 APP 画册挑选 */
+.portrait-btn-row { display:flex; flex-wrap:wrap; gap:7px; }
+.oc-gal-pick-grid { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:9px; }
+@media (min-width:720px) { .oc-gal-pick-grid { grid-template-columns:repeat(4, minmax(0,1fr)); } }
+.oc-gal-pick-item { position:relative; aspect-ratio:3/4; border-radius:12px; overflow:hidden; border:1.5px solid var(--line); background:var(--surface-soft); padding:0; cursor:pointer; }
+.oc-gal-pick-item:hover { border-color:var(--oc); }
+.oc-gal-pick-item img { width:100%; height:100%; object-fit:cover; display:block; }

@@ -1,5 +1,5 @@
 import { db, DEFAULT_SETTINGS } from './db.js';
-import { compressImageFile, saveImageToSystemGallery, isNativeAndroid, shareImageToDiscordWebhook, shareImageViaSystem, formatDiscordPromptBlock, consumePendingShare, onIncomingShare, readClipboardText, smartHttpJson } from './native-bridge.js';
+import { compressImageFile, saveImageToSystemGallery, isNativeAndroid, hasNativeHttp, shareImageToDiscordWebhook, shareImageViaSystem, formatDiscordPromptBlock, consumePendingShare, onIncomingShare, readClipboardText, smartHttpJson } from './native-bridge.js';
 import {
   confirmBundleReady,
   getNativeUpdateState,
@@ -16,7 +16,21 @@ import {
 } from './updater.js';
 import { reversePromptImage, fetchVisionModels, chatWithAI } from './vision.js';
 import { generateWithNAI } from './engine-nai.js';
-import { generateWithComfyUI, syncComfyEnvironment, fetchComfyLoras, fetchComfyLoraFolders, fetchLoraManagerRecipes, normalizeComfyApiWorkflow, normalizeFolderPath } from './engine-comfy.js';
+import {
+  generateWithComfyUI,
+  syncComfyEnvironment,
+  fetchComfyLoras,
+  fetchComfyLoraFolders,
+  fetchComfyRecipeFolders,
+  fetchLoraManagerRecipes,
+  normalizeComfyApiWorkflow,
+  normalizeFolderPath,
+  fetchComfyPreviewMedia,
+  getCachedComfyPreview,
+  isComfyPreviewFailed,
+  clearComfyPreviewCache,
+  isVideoPreviewUrl,
+} from './engine-comfy.js';
 import {
   fetchDanbooruPosts,
   fetchPixivArtworks,
@@ -110,6 +124,7 @@ const state = {
   loraRequestSeq: 0,
   loraTreeCollapsed: false,
   loraFoldersLoadedForHost: '',
+  comfyPreviewHost: '',
   loraSource: '',
   recipeCatalog: [],
   recipeFilter: 'all',
@@ -2180,6 +2195,10 @@ function selectLoraFolder(folderPath) {
 async function openLoraPicker() {
   if (!state.settings.comfy.serverUrl?.trim()) { showToast('请先在设置里填好本地 ComfyUI 地址'); openSettingsModal('comfy'); return; }
   const host = state.settings.comfy.serverUrl.trim();
+  if (state.comfyPreviewHost && state.comfyPreviewHost !== host) {
+    clearComfyPreviewCache();
+  }
+  state.comfyPreviewHost = host;
   const needFolders = state.loraFoldersLoadedForHost !== host || !state.loraFolders.length;
   if (state.loraFoldersLoadedForHost !== host) {
     state.loraFolders = [];
@@ -2267,6 +2286,218 @@ async function loadLoraPickerList({ resetPage = true, refreshFolders = false } =
   }
 }
 
+const COMFY_PREVIEW_CONCURRENCY = 4;
+const comfyPreviewContainers = new WeakMap(); // containerEl -> { observer, generation }
+const comfyPreviewQueue = [];
+const comfyPreviewEnqueued = new WeakSet();
+const comfyPreviewVisible = new WeakSet();
+let comfyPreviewActiveCount = 0;
+
+function createComfyPreviewMediaEl({ src, isVideo, alt, emptyLabel }) {
+  const showFallback = (el) => {
+    const parent = el.parentElement;
+    if (!parent) return;
+    parent.classList.remove('loading');
+    parent.innerHTML = `<div class="lm-card-placeholder">${escapeHtml(emptyLabel)}</div>`;
+  };
+  if (isVideo) {
+    const video = document.createElement('video');
+    video.className = 'comfy-preview-media loaded';
+    video.src = src;
+    video.autoplay = true;
+    video.loop = true;
+    video.muted = true;
+    video.playsInline = true;
+    video.setAttribute('playsinline', '');
+    video.setAttribute('webkit-playsinline', '');
+    video.preload = 'metadata';
+    video.addEventListener('error', () => showFallback(video), { once: true });
+    return video;
+  }
+  const img = document.createElement('img');
+  img.className = 'comfy-preview-media loaded';
+  img.src = src;
+  img.alt = alt || '';
+  img.decoding = 'async';
+  img.addEventListener('error', () => showFallback(img), { once: true });
+  return img;
+}
+
+function parsePreviewFallbacks(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+function buildComfyPreviewHtml(previewUrl, altText, emptyLabel = '暂无预览图', fallbackUrls = []) {
+  const url = String(previewUrl || '').trim();
+  if (!url) return `<div class="lm-card-placeholder">${escapeHtml(emptyLabel)}</div>`;
+
+  const cached = getCachedComfyPreview(url);
+  if (cached?.src) {
+    if (cached.isVideo) {
+      return `<video class="comfy-preview-media loaded" src="${escapeHtml(cached.src)}" autoplay loop muted playsinline webkit-playsinline preload="metadata" data-comfy-empty="${escapeHtml(emptyLabel)}"></video>`;
+    }
+    return `<img class="comfy-preview-media loaded" src="${escapeHtml(cached.src)}" alt="${escapeHtml(altText || '')}" decoding="async" data-comfy-empty="${escapeHtml(emptyLabel)}" />`;
+  }
+
+  if (hasNativeHttp()) {
+    if (isComfyPreviewFailed(url)) {
+      return `<div class="lm-card-placeholder">${escapeHtml(emptyLabel)}</div>`;
+    }
+    const fbJson = Array.isArray(fallbackUrls) && fallbackUrls.length ? JSON.stringify(fallbackUrls) : '';
+    return `<div class="comfy-preview-slot loading" data-comfy-preview="${escapeHtml(url)}" data-comfy-fallbacks="${escapeHtml(fbJson)}" data-comfy-alt="${escapeHtml(altText || '')}" data-comfy-empty="${escapeHtml(emptyLabel)}"><div class="lm-card-placeholder">加载中...</div></div>`;
+  }
+
+  const fbJson = Array.isArray(fallbackUrls) && fallbackUrls.length ? JSON.stringify(fallbackUrls) : '';
+  if (isVideoPreviewUrl(url)) {
+    return `<video class="comfy-preview-media" src="${escapeHtml(url)}" autoplay loop muted playsinline webkit-playsinline preload="metadata" data-comfy-fallbacks="${escapeHtml(fbJson)}" data-comfy-alt="${escapeHtml(altText || '')}" data-comfy-empty="${escapeHtml(emptyLabel)}"></video>`;
+  }
+  return `<img class="comfy-preview-media" src="${escapeHtml(url)}" alt="${escapeHtml(altText || '')}" loading="lazy" decoding="async" data-comfy-fallbacks="${escapeHtml(fbJson)}" data-comfy-empty="${escapeHtml(emptyLabel)}" />`;
+}
+
+function pumpComfyPreviewQueue() {
+  while (comfyPreviewActiveCount < COMFY_PREVIEW_CONCURRENCY && comfyPreviewQueue.length > 0) {
+    let pickIdx = -1;
+    for (let i = 0; i < comfyPreviewQueue.length; i += 1) {
+      const item = comfyPreviewQueue[i];
+      const ctl = comfyPreviewContainers.get(item.containerEl);
+      if (!item.slotEl.isConnected || !ctl || ctl.generation !== item.gen) {
+        comfyPreviewQueue.splice(i, 1);
+        i -= 1;
+        continue;
+      }
+      if (comfyPreviewVisible.has(item.slotEl)) {
+        pickIdx = i;
+        break;
+      }
+    }
+    if (!comfyPreviewQueue.length) break;
+    const job = comfyPreviewQueue.splice(pickIdx >= 0 ? pickIdx : 0, 1)[0];
+    const ctl = comfyPreviewContainers.get(job.containerEl);
+    if (!job || !job.slotEl.isConnected || !ctl || ctl.generation !== job.gen) continue;
+    if (ctl.observer) {
+      try { ctl.observer.unobserve(job.slotEl); } catch {}
+    }
+
+    comfyPreviewActiveCount += 1;
+    fetchComfyPreviewMedia(job.url, job.fallbacks)
+      .then((media) => {
+        const curCtl = comfyPreviewContainers.get(job.containerEl);
+        if (!job.slotEl.isConnected || !curCtl || curCtl.generation !== job.gen) return;
+        job.slotEl.classList.remove('loading');
+        job.slotEl.replaceChildren(createComfyPreviewMediaEl({
+          src: media.src,
+          isVideo: media.isVideo,
+          alt: job.alt,
+          emptyLabel: job.emptyLabel,
+        }));
+      })
+      .catch(() => {
+        const curCtl = comfyPreviewContainers.get(job.containerEl);
+        if (!job.slotEl.isConnected || !curCtl || curCtl.generation !== job.gen) return;
+        job.slotEl.classList.remove('loading');
+        job.slotEl.innerHTML = `<div class="lm-card-placeholder">${escapeHtml(job.emptyLabel)}</div>`;
+      })
+      .finally(() => {
+        comfyPreviewActiveCount = Math.max(0, comfyPreviewActiveCount - 1);
+        pumpComfyPreviewQueue();
+      });
+  }
+}
+
+function hydrateComfyPreviews(containerEl, scrollRoot = null) {
+  if (!containerEl) return;
+  const prev = comfyPreviewContainers.get(containerEl);
+  if (prev?.observer) {
+    try { prev.observer.disconnect(); } catch {}
+  }
+  const gen = (prev?.generation || 0) + 1;
+  const ctl = { observer: null, generation: gen };
+  comfyPreviewContainers.set(containerEl, ctl);
+
+  // Attach error fallback handlers for direct/cached media tags
+  containerEl.querySelectorAll('.comfy-preview-media').forEach((mediaEl) => {
+    if (mediaEl.dataset.boundErr === '1') return;
+    mediaEl.dataset.boundErr = '1';
+    const emptyLabel = mediaEl.dataset.comfyEmpty || '暂无预览图';
+    const fallbacks = parsePreviewFallbacks(mediaEl.dataset.comfyFallbacks);
+    let fbIdx = 0;
+    mediaEl.addEventListener('error', () => {
+      while (fbIdx < fallbacks.length) {
+        const nextUrl = fallbacks[fbIdx++];
+        if (!nextUrl || nextUrl === mediaEl.getAttribute('src')) continue;
+        if (isVideoPreviewUrl(nextUrl) !== (mediaEl.tagName === 'VIDEO')) {
+          const replacement = createComfyPreviewMediaEl({
+            src: nextUrl,
+            isVideo: isVideoPreviewUrl(nextUrl),
+            alt: mediaEl.getAttribute('alt') || mediaEl.dataset.comfyAlt || '',
+            emptyLabel,
+          });
+          mediaEl.replaceWith(replacement);
+        } else {
+          mediaEl.src = nextUrl;
+        }
+        return;
+      }
+      const placeholder = document.createElement('div');
+      placeholder.className = 'lm-card-placeholder';
+      placeholder.textContent = emptyLabel;
+      mediaEl.replaceWith(placeholder);
+    });
+  });
+
+  if (!hasNativeHttp()) return;
+
+  const slots = Array.from(containerEl.querySelectorAll('.comfy-preview-slot[data-comfy-preview]'));
+  if (!slots.length) return;
+
+  const enqueueSlot = (slotEl) => {
+    if (!slotEl || comfyPreviewEnqueued.has(slotEl)) return;
+    const url = slotEl.dataset.comfyPreview || '';
+    if (!url) return;
+    comfyPreviewEnqueued.add(slotEl);
+    comfyPreviewQueue.push({
+      slotEl,
+      containerEl,
+      gen,
+      url,
+      fallbacks: parsePreviewFallbacks(slotEl.dataset.comfyFallbacks),
+      alt: slotEl.dataset.comfyAlt || '',
+      emptyLabel: slotEl.dataset.comfyEmpty || '暂无预览图',
+    });
+    pumpComfyPreviewQueue();
+  };
+
+  if (typeof IntersectionObserver === 'function') {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const slotEl = entry.target;
+          if (entry.isIntersecting) {
+            comfyPreviewVisible.add(slotEl);
+            enqueueSlot(slotEl);
+          } else {
+            comfyPreviewVisible.delete(slotEl);
+          }
+        }
+      },
+      { root: scrollRoot || null, rootMargin: '320px 0px', threshold: 0.01 },
+    );
+    ctl.observer = observer;
+    slots.forEach((slotEl) => observer.observe(slotEl));
+  } else {
+    slots.forEach((slotEl) => {
+      comfyPreviewVisible.add(slotEl);
+      enqueueSlot(slotEl);
+    });
+  }
+}
+
 function renderLoraPickerGrid() {
   const grid = $('lora-picker-grid'), moreWrap = $('lora-load-more-wrap'), moreBtn = $('btn-lora-load-more');
   if (!state.loraCatalog.length) {
@@ -2280,7 +2511,7 @@ function renderLoraPickerGrid() {
     const showFolder = Boolean(item.folder) && (!state.loraFolder || (state.loraRecursive && item.folder !== state.loraFolder));
     return `<div class="lm-card ${isSel ? 'selected' : ''}" data-idx="${idx}">
       <div class="lm-card-thumb">
-        ${item.previewUrl ? `<img src="${escapeHtml(item.previewUrl)}" alt="${escapeHtml(item.name)}" loading="lazy" />` : '<div class="lm-card-placeholder">暂无预览图</div>'}
+        ${buildComfyPreviewHtml(item.previewUrl, item.name, '暂无预览图', item.previewFallbacks)}
         ${item.baseModel ? `<span class="lm-card-badge">${escapeHtml(item.baseModel)}</span>` : ''}
         ${isSel ? '<span class="lm-card-check">✓</span>' : ''}
       </div>
@@ -2295,11 +2526,29 @@ function renderLoraPickerGrid() {
     const key = (item.fileName || item.name || '').toLowerCase();
     const list = state.settings.comfy.selectedLoras || [];
     const existIdx = list.findIndex((l) => (l.fileName || l.name || '').toLowerCase() === key);
-    if (existIdx >= 0) list.splice(existIdx, 1);
-    else list.push({ name: item.name, fileName: item.fileName, rawFileName: item.rawFileName, strength: item.strength || 0.8, clipStrength: item.strength || 0.8, enabled: true, triggerWords: item.triggerWords || [], previewUrl: item.previewUrl || '', baseModel: item.baseModel || '' });
+    let nowSelected = false;
+    if (existIdx >= 0) {
+      list.splice(existIdx, 1);
+    } else {
+      list.push({ name: item.name, fileName: item.fileName, rawFileName: item.rawFileName, strength: item.strength || 0.8, clipStrength: item.strength || 0.8, enabled: true, triggerWords: item.triggerWords || [], previewUrl: item.previewUrl || '', baseModel: item.baseModel || '' });
+      nowSelected = true;
+    }
     state.settings.comfy.selectedLoras = list;
-    persistComfySettings(); renderLoraPickerGrid(); renderStudioLoraList(); updateLoraDoneButton();
+    card.classList.toggle('selected', nowSelected);
+    const thumb = card.querySelector('.lm-card-thumb');
+    const existingCheck = thumb?.querySelector('.lm-card-check');
+    if (nowSelected && thumb && !existingCheck) {
+      const checkEl = document.createElement('span');
+      checkEl.className = 'lm-card-check';
+      checkEl.textContent = '✓';
+      thumb.appendChild(checkEl);
+    } else if (!nowSelected && existingCheck) {
+      existingCheck.remove();
+    }
+    persistComfySettings(); renderStudioLoraList(); updateLoraDoneButton();
   }));
+
+  hydrateComfyPreviews(grid, document.querySelector('#modal-lora-picker .lora-picker-main'));
 
   if (moreWrap && moreBtn) {
     if (state.loraHasMore) {
@@ -2311,21 +2560,146 @@ function renderLoraPickerGrid() {
   }
 }
 
-async function openRecipePicker() {
-  if (!state.settings.comfy.serverUrl?.trim()) { showToast('请先在设置里填好本地 ComfyUI 地址'); openSettingsModal('comfy'); return; }
-  $('modal-recipe-picker').style.display = 'flex';
-  await loadRecipePickerList();
+function ensureRecipeFolderState() {
+  if (!Array.isArray(state.recipeFolders)) state.recipeFolders = [];
+  if (!state.recipeFolderCounts || typeof state.recipeFolderCounts !== 'object') state.recipeFolderCounts = null;
+  if (typeof state.recipeFolder !== 'string') state.recipeFolder = '';
+  if (typeof state.recipeRecursive !== 'boolean') state.recipeRecursive = true;
+  if (!(state.recipeExpandedFolders instanceof Set)) state.recipeExpandedFolders = new Set();
+  if (typeof state.recipeTreeOpen !== 'boolean') state.recipeTreeOpen = window.innerWidth >= 760;
 }
 
-async function loadRecipePickerList() {
+function renderRecipeFolderNavigation() {
+  ensureRecipeFolderState();
+  const rootNode = buildLoraFolderTree(state.recipeFolders, state.recipeFolderCounts);
+  const currentPath = normalizeFolderPath(state.recipeFolder || '');
+
+  const recBtn = $('btn-recipe-recursive');
+  if (recBtn) {
+    recBtn.classList.toggle('active', Boolean(state.recipeRecursive));
+    recBtn.textContent = state.recipeRecursive ? '含子目录' : '仅当前目录';
+  }
+  const sidebar = $('recipe-folder-sidebar');
+  if (sidebar) sidebar.classList.toggle('open', Boolean(state.recipeTreeOpen));
+  const toggleBtn = $('btn-toggle-recipe-tree');
+  if (toggleBtn) toggleBtn.classList.toggle('active', Boolean(state.recipeTreeOpen));
+  const countEl = $('recipe-tree-count');
+  if (countEl) countEl.textContent = state.recipeFolders.length ? `${state.recipeFolders.length} 个目录` : '根目录';
+
+  const bc = $('recipe-breadcrumb');
+  if (bc) {
+    const segs = currentPath ? currentPath.split('/') : [];
+    const crumbs = [`<button type="button" class="lora-crumb ${!currentPath ? 'active' : ''}" data-rf="">全部配方</button>`];
+    let acc = '';
+    segs.forEach((seg, i) => {
+      acc = acc ? `${acc}/${seg}` : seg;
+      crumbs.push('<span class="lora-crumb-sep">/</span>');
+      crumbs.push(`<button type="button" class="lora-crumb ${i === segs.length - 1 ? 'active' : ''}" data-rf="${escapeHtml(acc)}">${escapeHtml(seg)}</button>`);
+    });
+    bc.innerHTML = crumbs.join('');
+    bc.querySelectorAll('[data-rf]').forEach((b) => b.addEventListener('click', () => selectRecipeFolder(b.dataset.rf || '')));
+  }
+
+  let curNode = rootNode;
+  if (currentPath) {
+    for (const seg of currentPath.split('/')) {
+      const next = curNode.children.find((c) => c.name === seg);
+      if (!next) { curNode = null; break; }
+      curNode = next;
+    }
+  }
+  const subStrip = $('recipe-subfolder-strip');
+  if (subStrip) {
+    const subs = curNode?.children || [];
+    if (!subs.length) {
+      subStrip.style.display = 'none';
+      subStrip.innerHTML = '';
+    } else {
+      subStrip.style.display = 'flex';
+      subStrip.innerHTML = subs.map((c) => `
+        <button type="button" class="lora-subfolder-chip" data-rsub="${escapeHtml(c.path)}">
+          <span>📁 ${escapeHtml(c.name)}</span>${c.totalCount ? `<span class="lora-subfolder-cnt">${c.totalCount}</span>` : ''}
+        </button>`).join('');
+      subStrip.querySelectorAll('[data-rsub]').forEach((b) => b.addEventListener('click', () => selectRecipeFolder(b.dataset.rsub || '')));
+    }
+  }
+
+  const treeBox = $('recipe-folder-tree');
+  if (treeBox) {
+    const renderNode = (node, depth = 0) => {
+      const hasKids = node.children.length > 0;
+      const expanded = node.path === '' || state.recipeExpandedFolders.has(node.path) || (currentPath && currentPath.startsWith(`${node.path}/`));
+      const isAct = currentPath === node.path;
+      const pad = 8 + depth * 14;
+      const arrow = hasKids
+        ? `<span class="lora-tree-arrow ${expanded ? 'open' : ''}" data-rexp="${escapeHtml(node.path)}">▸</span>`
+        : '<span class="lora-tree-arrow leaf"></span>';
+      const cnt = node.totalCount ? `<span class="lora-tree-node-cnt">${node.totalCount}</span>` : '';
+      let html = `<div class="lora-tree-row ${isAct ? 'active' : ''}" style="padding-left:${pad}px" data-rtree="${escapeHtml(node.path)}">${arrow}<span class="lora-tree-label">${escapeHtml(node.path === '' ? '全部配方' : node.name)}</span>${cnt}</div>`;
+      if (hasKids && expanded) html += node.children.map((ch) => renderNode(ch, depth + 1)).join('');
+      return html;
+    };
+    treeBox.innerHTML = renderNode(rootNode, 0);
+    treeBox.querySelectorAll('[data-rexp]').forEach((el) => el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const p = el.dataset.rexp || '';
+      if (state.recipeExpandedFolders.has(p)) state.recipeExpandedFolders.delete(p);
+      else state.recipeExpandedFolders.add(p);
+      renderRecipeFolderNavigation();
+    }));
+    treeBox.querySelectorAll('[data-rtree]').forEach((row) => row.addEventListener('click', () => {
+      const p = row.dataset.rtree || '';
+      if (window.innerWidth < 760) state.recipeTreeOpen = false;
+      selectRecipeFolder(p);
+    }));
+  }
+}
+
+function selectRecipeFolder(folderPath) {
+  ensureRecipeFolderState();
+  state.recipeFolder = normalizeFolderPath(folderPath || '');
+  renderRecipeFolderNavigation();
+  loadRecipePickerList({ refreshFolders: false });
+}
+
+async function openRecipePicker() {
+  if (!state.settings.comfy.serverUrl?.trim()) { showToast('请先在设置里填好本地 ComfyUI 地址'); openSettingsModal('comfy'); return; }
+  const host = state.settings.comfy.serverUrl.trim();
+  if (state.comfyPreviewHost && state.comfyPreviewHost !== host) {
+    clearComfyPreviewCache();
+  }
+  state.comfyPreviewHost = host;
+  ensureRecipeFolderState();
+  $('modal-recipe-picker').style.display = 'flex';
+  renderRecipeFolderNavigation();
+  await loadRecipePickerList({ refreshFolders: true });
+}
+
+async function loadRecipePickerList({ refreshFolders = false } = {}) {
+  ensureRecipeFolderState();
   const statusEl = $('recipe-picker-status'), grid = $('recipe-picker-grid');
   statusEl.textContent = '正在从 LoRA Manager 拉取你的配方...'; grid.innerHTML = '';
   try {
     const search = $('recipe-search-input').value.trim();
-    const baseModel = state.recipeFilter !== 'all' ? state.recipeFilter : '';
-    const res = await fetchLoraManagerRecipes(state.settings.comfy.serverUrl, { search, baseModel });
+    if (refreshFolders || !state.recipeFolders.length) {
+      const fRes = await fetchComfyRecipeFolders(state.settings.comfy.serverUrl);
+      if (fRes.folders.length) state.recipeFolders = fRes.folders;
+    }
+    const res = await fetchLoraManagerRecipes(state.settings.comfy.serverUrl, {
+      search,
+      folder: state.recipeFolder,
+      recursive: state.recipeRecursive,
+    });
+    if (res.folders?.length) {
+      state.recipeFolders = Array.from(new Set([...state.recipeFolders, ...res.folders])).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    }
+    if (res.allItemsCountByFolder && !state.recipeFolder && !search) {
+      state.recipeFolderCounts = res.allItemsCountByFolder;
+    }
     state.recipeCatalog = res.items;
-    statusEl.textContent = `已加载 ${res.items.length} 套配方（点「仅套用 LoRA」可保留当前 OC）`;
+    renderRecipeFolderNavigation();
+    const loc = state.recipeFolder ? `「${state.recipeFolder}」` : '全部目录';
+    statusEl.textContent = `${loc} · 共 ${res.items.length} 套配方（点「仅套用 LoRA」可保留当前 OC）`;
     renderRecipePickerGrid();
   } catch (err) { statusEl.textContent = err.message; }
 }
@@ -2336,7 +2710,7 @@ function renderRecipePickerGrid() {
   grid.innerHTML = state.recipeCatalog.map((r, idx) => {
     const pills = (r.loras || []).map((l) => `<span class="recipe-lora-pill ${l.missing ? 'missing' : ''}">${l.missing ? '缺 ' : ''}${escapeHtml(l.name)} : ${Number(l.strength).toFixed(2)}</span>`).join('');
     return `<div class="recipe-card" data-ridx="${idx}">
-      <div class="recipe-thumb">${r.previewUrl ? `<img src="${escapeHtml(r.previewUrl)}" alt="${escapeHtml(r.title)}" loading="lazy" />` : '<div class="lm-card-placeholder">无图</div>'}</div>
+      <div class="recipe-thumb">${buildComfyPreviewHtml(r.previewUrl, r.title, '无图', r.previewFallbacks)}</div>
       <div class="recipe-info">
         <div class="recipe-title-row"><div class="recipe-title">${escapeHtml(r.title)}</div>${r.baseModel ? `<span class="meta-tag">${escapeHtml(r.baseModel)}</span>` : ''}</div>
         <div class="recipe-loras">${pills || '<span class="hint-text">无 LoRA 记录</span>'}</div>
@@ -2349,6 +2723,7 @@ function renderRecipePickerGrid() {
     card.querySelector('.btn-apply-recipe-loras')?.addEventListener('click', () => applyRecipe(recipe, 'loras'));
     card.querySelector('.btn-apply-recipe-full')?.addEventListener('click', () => applyRecipe(recipe, 'full'));
   });
+  hydrateComfyPreviews(grid, document.querySelector('#modal-recipe-picker .lora-picker-main'));
 }
 
 function applyRecipe(recipe, mode = 'loras') {
@@ -2697,13 +3072,7 @@ function bindEvents() {
     updatePromptPreview();
   });
 
-  $('btn-studio-goto-workshop')?.addEventListener('click', () => {
-    if (!state.workshopOcId && state.selectedOcId) {
-      state.workshopOcId = state.selectedOcId;
-      state.workshopOutfitId = state.selectedOutfitId || '';
-    }
-    switchTab('workshop');
-  });
+
 
   $('result-img')?.addEventListener('click', () => {
     const imgSrc = $('result-img')?.src || state.lastResult?.imageDataUrl;
@@ -3197,6 +3566,29 @@ function bindEvents() {
   $('btn-add-oc').addEventListener('click', () => openOcModal());
   $('oc-portrait-preview').addEventListener('click', () => $('input-oc-portrait').click());
   $('btn-pick-oc-portrait').addEventListener('click', () => $('input-oc-portrait').click());
+  $('btn-pick-oc-portrait-gallery')?.addEventListener('click', () => {
+    const grid = $('oc-gal-pick-grid');
+    if (!grid) return;
+    if (!state.gallery.length) {
+      grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;padding:36px 12px;">APP 画册里还没有收藏的作品，先去创作页生成并收藏一张吧。</div>';
+    } else {
+      grid.innerHTML = state.gallery.map((item, idx) => `
+        <button type="button" class="oc-gal-pick-item" data-oc-gal-idx="${idx}" title="选为 OC 立绘">
+          <img src="${item.imageDataUrl}" alt="画册作品" loading="lazy" />
+        </button>`).join('');
+      grid.querySelectorAll('[data-oc-gal-idx]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const picked = state.gallery[Number(btn.dataset.ocGalIdx)];
+          if (!picked?.imageDataUrl) return;
+          state.editingPortraitDataUrl = picked.imageDataUrl;
+          $('oc-portrait-preview').innerHTML = `<img src="${state.editingPortraitDataUrl}" alt="立绘" />`;
+          $('modal-oc-gallery-picker').style.display = 'none';
+          showToast('已从 APP 画册选为 OC 立绘');
+        });
+      });
+    }
+    $('modal-oc-gallery-picker').style.display = 'flex';
+  });
   $('input-oc-portrait').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -3299,7 +3691,10 @@ function bindEvents() {
   $('studio-comfy-steps').addEventListener('change', (e) => { state.settings.comfy.steps = Math.min(80, Math.max(1, Number(e.target.value) || 26)); persistComfySettings(); });
   $('studio-comfy-cfg').addEventListener('change', (e) => { state.settings.comfy.cfg = Math.min(20, Math.max(1, Number(e.target.value) || 6.5)); persistComfySettings(); });
   $('btn-open-lora-picker').addEventListener('click', openLoraPicker);
-  $('btn-refresh-loras').addEventListener('click', () => loadLoraPickerList({ resetPage: true, refreshFolders: true }));
+  $('btn-refresh-loras').addEventListener('click', () => {
+    clearComfyPreviewCache({ onlyFailed: true });
+    loadLoraPickerList({ resetPage: true, refreshFolders: true });
+  });
   $('lora-search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadLoraPickerList({ resetPage: true }); });
   $('lora-search-input').addEventListener('search', () => loadLoraPickerList({ resetPage: true }));
   $('btn-lora-recursive')?.addEventListener('click', () => {
@@ -3315,9 +3710,22 @@ function bindEvents() {
     if (!state.loraLoading && state.loraHasMore) loadLoraPickerList({ resetPage: false });
   });
   $('btn-open-recipe-picker').addEventListener('click', openRecipePicker);
-  $('btn-refresh-recipes').addEventListener('click', loadRecipePickerList);
+  $('btn-refresh-recipes').addEventListener('click', () => {
+    clearComfyPreviewCache({ onlyFailed: true });
+    loadRecipePickerList({ refreshFolders: true });
+  });
   $('recipe-search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadRecipePickerList(); });
-  $('recipe-filter-row').querySelectorAll('.filter-chip').forEach((chip) => chip.addEventListener('click', () => { $('recipe-filter-row').querySelectorAll('.filter-chip').forEach((c) => c.classList.remove('active')); chip.classList.add('active'); state.recipeFilter = chip.dataset.bm || 'all'; loadRecipePickerList(); }));
+  $('btn-toggle-recipe-tree')?.addEventListener('click', () => {
+    ensureRecipeFolderState();
+    state.recipeTreeOpen = !state.recipeTreeOpen;
+    renderRecipeFolderNavigation();
+  });
+  $('btn-recipe-recursive')?.addEventListener('click', () => {
+    ensureRecipeFolderState();
+    state.recipeRecursive = !state.recipeRecursive;
+    renderRecipeFolderNavigation();
+    loadRecipePickerList({ refreshFolders: false });
+  });
 
   $('input-comfy-wf-file').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];

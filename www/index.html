@@ -216,15 +216,6 @@
               </div>
             </div>
 
-            <div class="ins-section">
-              <div class="ins-workshop-bridge">
-                <div class="ins-wb-text">
-                  <div class="ins-wb-title">参考图反推已迁至提示词工坊</div>
-                  <div class="ins-wb-sub">反推后自动结合角色档案自然融合，支持多轮微调</div>
-                </div>
-                <button type="button" class="btn-soft sm" id="btn-studio-goto-workshop">去工坊</button>
-              </div>
-            </div>
 
             <details class="comfy-params-fold ins-section">
               <summary>高级参数与补充细节</summary>
@@ -527,6 +518,18 @@
   </div>
 
   <!-- 弹窗：新建 / 编辑 OC -->
+  <!-- 弹窗：从 APP 画册挑选 OC 立绘 -->
+  <div class="modal-backdrop" id="modal-oc-gallery-picker" style="display:none;z-index:120;">
+    <div class="modal-sheet tall no-bar">
+      <div class="modal-head">
+        <h3>从 APP 画册选择立绘</h3>
+        <button type="button" class="icon-btn sm" data-close="modal-oc-gallery-picker">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="oc-gal-pick-grid" id="oc-gal-pick-grid"></div>
+      </div>
+    </div>
+  </div>
   <div class="modal-backdrop" id="modal-oc" style="display:none;">
     <div class="modal-sheet no-bar">
       <div class="modal-head">
@@ -540,7 +543,10 @@
             <span>选择立绘</span>
           </div>
           <div class="portrait-info">
-            <button class="btn-soft sm" id="btn-pick-oc-portrait">从相册选立绘</button>
+            <div class="portrait-btn-row">
+              <button type="button" class="btn-soft sm" id="btn-pick-oc-portrait">手机相册</button>
+              <button type="button" class="btn-soft sm" id="btn-pick-oc-portrait-gallery">APP 画册</button>
+            </div>
             <div class="hint-text">用于档案封面，也可在 NovelAI V4.5 开启角色参考图</div>
           </div>
         </div>
@@ -989,11 +995,16 @@
     </div>
   </div>
 
-  <!-- 弹窗：LoRA Manager 配方库 -->
+  <!-- 弹窗：LoRA Manager 配方库（按文件夹目录浏览） -->
   <div class="modal-backdrop" id="modal-recipe-picker" style="display:none;">
-    <div class="modal-sheet tall no-bar">
+    <div class="modal-sheet tall lora-picker-sheet no-bar">
       <div class="modal-head">
-        <h3>LoRA Manager 配方库</h3>
+        <div class="lora-head-left">
+          <button type="button" class="icon-btn sm lora-tree-toggle-btn" id="btn-toggle-recipe-tree" title="收起/展开目录树" aria-label="收起或展开目录树">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          </button>
+          <h3>LoRA Manager 配方库</h3>
+        </div>
         <button class="icon-btn sm" data-close="modal-recipe-picker">✕</button>
       </div>
       <div class="picker-toolbar">
@@ -1001,17 +1012,24 @@
           <input type="search" id="recipe-search-input" class="input" placeholder="搜索配方标题、底模或包含的 LoRA..." />
           <button class="btn-soft sm" id="btn-refresh-recipes">刷新</button>
         </div>
-        <div class="filter-chip-row no-bar" id="recipe-filter-row">
-          <button class="filter-chip active" data-bm="all">全部</button>
-          <button class="filter-chip" data-bm="Anima">Anima</button>
-          <button class="filter-chip" data-bm="Flux">Flux / Krea</button>
-          <button class="filter-chip" data-bm="Illustrious">Illustrious</button>
-          <button class="filter-chip" data-bm="SDXL">SDXL</button>
+        <div class="lora-path-bar" id="recipe-path-bar">
+          <nav class="lora-breadcrumb no-bar" id="recipe-breadcrumb" aria-label="配方文件夹路径"></nav>
+          <button type="button" class="lora-recursive-btn active" id="btn-recipe-recursive" title="切换是否包含子目录中的配方">含子目录</button>
         </div>
+        <div class="lora-subfolder-strip no-bar" id="recipe-subfolder-strip" style="display:none;"></div>
         <div class="hint-text" id="recipe-picker-status">可一键「仅套用 LoRA」保留当前 OC，或「完整套用」</div>
       </div>
-      <div class="modal-body picker-scroll no-bar">
-        <div class="recipe-list" id="recipe-picker-grid"></div>
+      <div class="lora-picker-workspace">
+        <aside class="lora-folder-sidebar no-bar" id="recipe-folder-sidebar">
+          <div class="lora-tree-head">
+            <span>文件夹目录</span>
+            <span class="lora-tree-count" id="recipe-tree-count"></span>
+          </div>
+          <div class="lora-folder-tree" id="recipe-folder-tree"></div>
+        </aside>
+        <div class="modal-body picker-scroll lora-picker-main no-bar">
+          <div class="recipe-list" id="recipe-picker-grid"></div>
+        </div>
       </div>
     </div>
   </div>
