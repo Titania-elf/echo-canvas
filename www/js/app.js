@@ -2700,6 +2700,18 @@ function renderEnginePresetStrip() {
   });
 }
 
+function clearAllComfyLoras(wfId = state.settings.comfy.workflowId) {
+  const c = state.settings.comfy;
+  c.selectedLoras = [];
+  if (wfId && c.workflowStageOverrides?.[wfId]) {
+    Object.values(c.workflowStageOverrides[wfId]).forEach((ov) => {
+      if (ov && typeof ov === 'object' && 'loras' in ov) {
+        delete ov.loras;
+      }
+    });
+  }
+}
+
 function applyEnginePreset(preset) {
   if (!preset || !preset.config) return;
   const cfg = preset.config;
@@ -2714,12 +2726,14 @@ function applyEnginePreset(preset) {
       targetWfId = state.workflows[0].id;
     }
     c.workflowId = targetWfId;
+    state.activeComfyStageIdx = 0;
     c.checkpoint = cfg.checkpoint || '';
     c.baseModelType = cfg.baseModelType || 'diffusion';
     c.steps = Math.min(80, Math.max(1, Number(cfg.steps) || 26));
     c.cfg = Math.min(20, Math.max(1, Number(cfg.cfg) || 6.5));
     c.sampler = cfg.sampler || 'euler_ancestral';
     c.scheduler = cfg.scheduler || 'normal';
+    clearAllComfyLoras(targetWfId);
     if (cfg.bindExtra) {
       c.selectedLoras = structuredClone(Array.isArray(cfg.selectedLoras) ? cfg.selectedLoras : []);
     }
@@ -3386,6 +3400,8 @@ function renderStudioLoraList() {
       ? `${topo.activeStage.label} · ${activeCnt} 个已启用`
       : `${activeCnt} 个已启用`;
   }
+  const clearBtn = $('btn-clear-comfy-loras');
+  if (clearBtn) clearBtn.style.display = loras.length > 0 ? '' : 'none';
   if (!loras.length) {
     listEl.innerHTML = topo.isMultiLora && topo.activeStage
       ? `<div class="hint-text">尚未为「${escapeHtml(topo.activeStage.label)}」单独指定 LoRA，留空将沿用工作流原有配置</div>`
@@ -5871,6 +5887,7 @@ function bindEvents() {
   $('studio-comfy-workflow').addEventListener('change', (e) => {
     state.settings.comfy.workflowId = e.target.value;
     state.activeComfyStageIdx = 0;
+    clearAllComfyLoras(e.target.value);
     updateDeleteWorkflowBtn();
     persistComfySettings();
     renderComfyStageControls();
@@ -5940,6 +5957,15 @@ function bindEvents() {
     setActiveComfyStageOverride({ scaleBy: safe });
   });
   $('btn-open-lora-picker').addEventListener('click', openLoraPicker);
+  $('btn-clear-comfy-loras')?.addEventListener('click', () => {
+    const cur = getActiveLoraList();
+    if (!cur.length) return;
+    const topo = getComfyWorkflowTopologyInfo();
+    setActiveLoraList([]);
+    persistComfySettings();
+    renderStudioLoraList();
+    showToast(topo.isMultiLora && topo.activeStage ? `已清空「${topo.activeStage.label}」LoRA` : '已清空当前 LoRA');
+  });
   $('btn-refresh-loras').addEventListener('click', () => {
     clearComfyPreviewCache({ onlyFailed: true });
     loadLoraPickerList({ resetPage: true, refreshFolders: true });
