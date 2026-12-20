@@ -127,7 +127,8 @@ export const DEFAULT_SETTINGS = {
   },
   nai: {
     apiKey: '',
-    model: 'nai-diffusion-4-5-full',
+    model: 'nai-diffusion-5-full',
+    customModelId: '',
     sampler: 'k_euler_ancestral',
     steps: 28,
     scale: 5.5,
@@ -137,6 +138,7 @@ export const DEFAULT_SETTINGS = {
     refStrength: 0.6,
     qualityToggle: true,
     ucPreset: 'heavy',
+    activeRecipeId: '',
   },
   comfy: {
     serverUrl: 'http://192.168.1.100:8188',

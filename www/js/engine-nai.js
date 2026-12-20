@@ -10,11 +10,35 @@ const UC_PRESETS = {
 };
 
 export const NAI_MODELS = [
+  { id: 'nai-diffusion-5-full', label: 'NAI Diffusion V5 Full' },
+  { id: 'nai-diffusion-5-curated', label: 'NAI Diffusion V5 Curated' },
   { id: 'nai-diffusion-4-5-full', label: 'NAI Diffusion V4.5 Full' },
   { id: 'nai-diffusion-4-5-curated', label: 'NAI Diffusion V4.5 Curated' },
   { id: 'nai-diffusion-4-full', label: 'NAI Diffusion V4 Full' },
   { id: 'nai-diffusion-3', label: 'NAI Diffusion V3' },
 ];
+
+export function resolveNaiModelId(naiConfig = {}) {
+  if (naiConfig.model === 'custom') {
+    const custom = String(naiConfig.customModelId || '').trim();
+    return custom || 'nai-diffusion-5-full';
+  }
+  return String(naiConfig.model || 'nai-diffusion-4-5-full').trim() || 'nai-diffusion-4-5-full';
+}
+
+export function isV4PlusNaiModel(modelId) {
+  const m = String(modelId || '').toLowerCase();
+  if (!m) return true;
+  if (m.startsWith('nai-diffusion-3') || m.startsWith('nai-diffusion-2') || m === 'nai-diffusion' || m.startsWith('safe-diffusion')) {
+    return false;
+  }
+  return true;
+}
+
+export function supportsDirectorCharRef(modelId) {
+  const m = String(modelId || '').toLowerCase();
+  return m.startsWith('nai-diffusion-4-5') || m.startsWith('nai-diffusion-5') || (isV4PlusNaiModel(m) && !m.startsWith('nai-diffusion-4-full') && !m.startsWith('nai-diffusion-4-curated'));
+}
 
 export async function generateWithNAI({
   naiConfig,
@@ -28,8 +52,8 @@ export async function generateWithNAI({
     throw new Error('请先在右上角「设置」中填写 NovelAI Persistent API Token');
   }
 
-  const model = naiConfig.model || 'nai-diffusion-4-5-full';
-  const isV4 = model.startsWith('nai-diffusion-4');
+  const model = resolveNaiModelId(naiConfig);
+  const isV4Plus = isV4PlusNaiModel(model);
   const rawWidth = Number(naiConfig.width) || 832;
   const rawHeight = Number(naiConfig.height) || 1216;
   const width = Math.min(4096, Math.max(64, Math.round(rawWidth / 64) * 64));
@@ -40,7 +64,7 @@ export async function generateWithNAI({
   const finalSeed = seed && Number(seed) > 0 ? Number(seed) : Math.floor(Math.random() * 2147483647);
 
   const qualitySuffix = naiConfig.qualityToggle
-    ? (isV4 ? ', very aesthetic, masterpiece, no text' : ', best quality, amazing quality, very aesthetic, absurdres')
+    ? (isV4Plus ? ', very aesthetic, masterpiece, no text' : ', best quality, amazing quality, very aesthetic, absurdres')
     : '';
   const finalPos = `${positivePrompt.trim()}${qualitySuffix}`;
 
@@ -59,11 +83,11 @@ export async function generateWithNAI({
     qualityToggle: Boolean(naiConfig.qualityToggle),
     seed: finalSeed,
     negative_prompt: finalNeg,
-    noise_schedule: isV4 ? 'karras' : 'native',
+    noise_schedule: isV4Plus ? 'karras' : 'native',
     cfg_rescale: 0,
   };
 
-  if (isV4) {
+  if (isV4Plus) {
     parameters.v4_prompt = {
       caption: {
         base_caption: finalPos,
@@ -80,13 +104,13 @@ export async function generateWithNAI({
     };
   }
 
-  // Optional OC portrait reference (V4.5 Character Reference / V3 Vibe Transfer)
+  // Optional OC portrait reference (V4.5 / V5 Character Reference / V3 Vibe Transfer)
   if (naiConfig.useCharRef && ocPortraitDataUrl) {
     const pureBase64 = ocPortraitDataUrl.includes(',')
       ? ocPortraitDataUrl.split(',')[1]
       : ocPortraitDataUrl;
     const strength = Math.min(1, Math.max(0.1, Number(naiConfig.refStrength) || 0.6));
-    if (model.startsWith('nai-diffusion-4-5')) {
+    if (supportsDirectorCharRef(model)) {
       parameters.director_reference_images = [pureBase64];
       parameters.director_reference_descriptions = [
         {
@@ -96,7 +120,7 @@ export async function generateWithNAI({
       ];
       parameters.director_reference_information_extracted = [1];
       parameters.director_reference_strength_values = [strength];
-    } else if (!isV4) {
+    } else if (!isV4Plus) {
       parameters.reference_image_multiple = [pureBase64];
       parameters.reference_information_extracted_multiple = [1];
       parameters.reference_strength_multiple = [strength];

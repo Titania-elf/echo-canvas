@@ -137,16 +137,32 @@
               <button class="icon-btn sm" id="btn-close-inspector">✕</button>
             </div>
 
+            <div class="ins-section" id="ins-preset-section">
+              <div class="ins-row-head">
+                <span class="ins-label" id="studio-preset-title">常用方案</span>
+                <div class="ins-head-actions">
+                  <button type="button" class="text-btn" id="btn-save-current-preset">+ 存当前</button>
+                  <button type="button" class="text-btn" id="btn-manage-presets">管理</button>
+                </div>
+              </div>
+              <div class="preset-strip no-bar" id="studio-preset-strip"></div>
+            </div>
+
             <div class="ins-section" id="ins-nai-section">
               <div class="ins-row-head">
                 <span class="ins-label">NovelAI 模型</span>
+                <button type="button" class="text-btn" id="btn-open-naitag" title="在浏览器打开 naitag.com 查阅画师串">naitag 查画师 ↗</button>
               </div>
               <select id="studio-nai-model" class="input sm-in">
+                <option value="nai-diffusion-5-full">NAI Diffusion V5 Full</option>
+                <option value="nai-diffusion-5-curated">NAI Diffusion V5 Curated</option>
                 <option value="nai-diffusion-4-5-full">NAI Diffusion V4.5 Full</option>
                 <option value="nai-diffusion-4-5-curated">NAI Diffusion V4.5 Curated</option>
                 <option value="nai-diffusion-4-full">NAI Diffusion V4 Full</option>
                 <option value="nai-diffusion-3">NAI Diffusion V3</option>
+                <option value="custom">自定义模型 ID…</option>
               </select>
+              <input type="text" id="studio-nai-custom-model" class="input sm-in" style="margin-top:6px;display:none;" placeholder="输入自定义 API 模型 ID，如 nai-diffusion-5-full" />
             </div>
 
             <div class="ins-section" id="ins-comfy-section" style="display:none;">
@@ -170,7 +186,11 @@
             <div class="ins-section">
               <div class="ins-row-head">
                 <span class="ins-label">画布尺寸</span>
-                <span class="ins-hint" id="ins-ratio-hint">竖图 · 13:19</span>
+                <div class="ins-head-actions">
+                  <span class="ins-hint" id="ins-ratio-hint">竖图 · 13:19</span>
+                  <button type="button" class="text-btn" id="btn-save-current-size">+ 存模板</button>
+                  <button type="button" class="text-btn" id="btn-manage-size-presets">管理</button>
+                </div>
               </div>
               <div class="size-control-row" id="studio-size-row">
                 <label class="size-input-wrap" for="input-size-width">
@@ -184,6 +204,21 @@
                   <span class="size-axis">高</span>
                   <input type="number" id="input-size-height" class="size-num-input" min="64" max="4096" step="64" inputmode="numeric" value="1216" aria-label="画布高度" />
                 </label>
+              </div>
+              <div class="size-preset-strip no-bar" id="studio-size-preset-strip"></div>
+            </div>
+
+            <div class="ins-section" id="ins-nai-recipe-section">
+              <div class="ins-row-head">
+                <span class="ins-label">画风配方</span>
+                <span class="comfy-lora-count" id="studio-nai-recipe-count">未挂载</span>
+              </div>
+              <div class="comfy-action-pair">
+                <button type="button" class="btn-soft sm full" id="btn-open-nai-recipe-manager">配方库</button>
+                <button type="button" class="btn-primary sm full" id="btn-new-nai-recipe">+ 新建配方</button>
+              </div>
+              <div class="studio-nai-recipe-box" id="studio-nai-recipe-box">
+                <div class="hint-text">暂未创建画风配方，点「+ 新建配方」保存常用画师串与正/负面方案</div>
               </div>
             </div>
 
@@ -522,7 +557,7 @@
   <div class="modal-backdrop" id="modal-oc-gallery-picker" style="display:none;z-index:120;">
     <div class="modal-sheet tall no-bar">
       <div class="modal-head">
-        <h3>从 APP 画册选择立绘</h3>
+        <h3 id="modal-oc-gal-title">从 APP 画册选择立绘</h3>
         <button type="button" class="icon-btn sm" data-close="modal-oc-gallery-picker">✕</button>
       </div>
       <div class="modal-body">
@@ -1036,6 +1071,153 @@
         <div class="modal-body picker-scroll lora-picker-main no-bar">
           <div class="recipe-list" id="recipe-picker-grid"></div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：NAI 画风配方库 -->
+  <div class="modal-backdrop" id="modal-nai-recipe-list" style="display:none;">
+    <div class="modal-sheet tall no-bar">
+      <div class="modal-head">
+        <h3>NovelAI 画风配方库</h3>
+        <div class="head-inline-actions">
+          <button type="button" class="btn-soft sm" id="btn-nai-recipe-list-naitag">naitag ↗</button>
+          <button type="button" class="btn-primary sm" id="btn-nai-recipe-list-new">+ 新建</button>
+          <button type="button" class="icon-btn sm" data-close="modal-nai-recipe-list">✕</button>
+        </div>
+      </div>
+      <div class="picker-toolbar">
+        <div class="input-action-row">
+          <input type="search" id="nai-recipe-search-input" class="input" placeholder="搜索配方名称、画师串或提示词..." />
+          <button type="button" class="btn-soft sm" id="btn-nai-recipe-clear-active" style="display:none;">取消挂载</button>
+        </div>
+        <div class="hint-text" id="nai-recipe-list-status">挂载后自动将「画师串 + 正面方案」拼在画面词前面，并合并负面方案</div>
+      </div>
+      <div class="modal-body picker-scroll no-bar">
+        <div class="recipe-list" id="nai-recipe-list-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：新建 / 编辑 NAI 画风配方 -->
+  <div class="modal-backdrop" id="modal-nai-recipe-editor" style="display:none;z-index:110;">
+    <div class="modal-sheet no-bar">
+      <div class="modal-head">
+        <h3 id="modal-nai-recipe-title">新建 NAI 画风配方</h3>
+        <button type="button" class="icon-btn sm" data-close="modal-nai-recipe-editor">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="file" id="input-nai-recipe-cover" accept="image/*" hidden />
+        <div class="portrait-row">
+          <div class="portrait-box" id="nai-recipe-cover-preview">
+            <span>参考封面</span>
+          </div>
+          <div class="portrait-info">
+            <div class="portrait-btn-row">
+              <button type="button" class="btn-soft sm" id="btn-pick-nai-recipe-cover">手机相册</button>
+              <button type="button" class="btn-soft sm" id="btn-pick-nai-recipe-cover-gallery">APP 画册</button>
+              <button type="button" class="btn-soft sm" id="btn-clear-nai-recipe-cover" style="display:none;">清除</button>
+            </div>
+            <div class="hint-text">选填，可放一张该画师串跑出来的参考例图方便辨认</div>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label">配方名称 *</label>
+          <input type="text" id="nai-recipe-name" class="input" placeholder="例如：清透厚涂 / 赛璐璐胶片" />
+        </div>
+        <div class="field-group">
+          <div class="card-head" style="margin-bottom:6px;">
+            <label class="field-label" style="margin:0;">画师串（支持 NAI 权重写法）</label>
+            <button type="button" class="text-btn" id="btn-nai-recipe-editor-naitag">去 naitag 挑选 ↗</button>
+          </div>
+          <textarea id="nai-recipe-artist" class="textarea" rows="3" placeholder="例如：1.1::artist:xxx::, 0.8::artist:yyy::, {artist:zzz}"></textarea>
+        </div>
+        <div class="field-group">
+          <label class="field-label">正面提示词方案（起手画风 / 质量词，自动拼在画面词前面）</label>
+          <textarea id="nai-recipe-positive" class="textarea" rows="3" placeholder="例如：masterpiece, best quality, very aesthetic, painterly, delicate lighting"></textarea>
+        </div>
+        <div class="field-group">
+          <label class="field-label">负面提示词方案（生图时自动合并至反向提示词）</label>
+          <textarea id="nai-recipe-negative" class="textarea" rows="3" placeholder="例如：worst quality, low quality, blurry, watermark, bad anatomy, 3d"></textarea>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-danger-ghost" id="btn-delete-nai-recipe" style="display:none;">删除</button>
+        <button type="button" class="btn-primary full" id="btn-save-nai-recipe">保存并挂载</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：常用引擎方案管理（按当前引擎过滤） -->
+  <div class="modal-backdrop" id="modal-engine-presets" style="display:none;">
+    <div class="modal-sheet tall no-bar">
+      <div class="modal-head">
+        <h3 id="modal-engine-presets-title">常用方案管理</h3>
+        <div class="head-inline-actions">
+          <button type="button" class="btn-primary sm" id="btn-modal-save-current-preset">+ 存当前为方案</button>
+          <button type="button" class="icon-btn sm" data-close="modal-engine-presets">✕</button>
+        </div>
+      </div>
+      <div class="modal-body picker-scroll no-bar">
+        <div class="hint-text" id="engine-presets-hint" style="margin-bottom:10px;">仅保存模型/工作流与采样参数，画布尺寸由独立尺寸模板管理，互不干扰。</div>
+        <div class="preset-manage-list" id="engine-presets-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：新建 / 编辑常用方案 -->
+  <div class="modal-backdrop" id="modal-engine-preset-editor" style="display:none;z-index:112;">
+    <div class="modal-sheet no-bar">
+      <div class="modal-head">
+        <h3 id="modal-preset-editor-title">保存当前为常用方案</h3>
+        <button type="button" class="icon-btn sm" data-close="modal-engine-preset-editor">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field-group">
+          <label class="field-label">方案名称 *</label>
+          <input type="text" id="preset-editor-name" class="input" placeholder="例如：Anima 精绘 / SDXL 快速出图 / NAI V5 常规" />
+        </div>
+        <div class="preset-summary-box" id="preset-editor-summary"></div>
+        <label class="switch-label compact" id="preset-editor-bind-row" style="margin-top:10px;">
+          <input type="checkbox" id="preset-editor-bind-extra" />
+          <span id="preset-editor-bind-label">同时绑定当前 LoRA 组合</span>
+        </label>
+        <div class="hint-text" id="preset-editor-bind-hint" style="margin-top:4px;">默认不勾选，切换方案时保留你当前挑选的 LoRA / 画风配方。</div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-danger-ghost" id="btn-delete-engine-preset" style="display:none;">删除</button>
+        <button type="button" class="btn-primary full" id="btn-save-engine-preset">保存方案</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：画布尺寸模板管理 -->
+  <div class="modal-backdrop" id="modal-size-presets" style="display:none;">
+    <div class="modal-sheet no-bar">
+      <div class="modal-head">
+        <h3>画布尺寸模板</h3>
+        <button type="button" class="icon-btn sm" data-close="modal-size-presets">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="size-preset-add-card">
+          <div class="field-group" style="margin-bottom:8px;">
+            <label class="field-label">模板名称（选填，留空自动按比例命名）</label>
+            <input type="text" id="size-preset-name-input" class="input sm-in" placeholder="例如：手机壁纸 / 2K 竖图 / 横屏插画" />
+          </div>
+          <div class="two-col" style="margin-bottom:10px;">
+            <div class="field-group" style="margin:0;">
+              <label class="field-label">宽 (px)</label>
+              <input type="number" id="size-preset-w-input" class="input sm-in" min="64" max="4096" step="64" inputmode="numeric" />
+            </div>
+            <div class="field-group" style="margin:0;">
+              <label class="field-label">高 (px)</label>
+              <input type="number" id="size-preset-h-input" class="input sm-in" min="64" max="4096" step="64" inputmode="numeric" />
+            </div>
+          </div>
+          <button type="button" class="btn-primary sm full" id="btn-add-size-preset">+ 添加尺寸模板</button>
+        </div>
+        <div class="preset-manage-list" id="size-presets-list" style="margin-top:12px;"></div>
       </div>
     </div>
   </div>

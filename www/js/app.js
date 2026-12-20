@@ -133,6 +133,13 @@ const state = {
   loraSource: '',
   recipeCatalog: [],
   recipeFilter: 'all',
+  naiRecipes: [],
+  editingNaiRecipeId: null,
+  editingNaiRecipeCoverDataUrl: '',
+  enginePresets: [],
+  editingPresetId: null,
+  editingPresetDraft: null,
+  canvasSizePresets: [],
   customNegativePrompt: '',
   sidebarCollapsed: false,
   inspectorOpen: true,
@@ -234,12 +241,15 @@ function updateEngineUI() {
   }
   const isComfy = state.activeEngine === 'comfy';
   if ($('ins-nai-section')) $('ins-nai-section').style.display = isComfy ? 'none' : '';
+  if ($('ins-nai-recipe-section')) $('ins-nai-recipe-section').style.display = isComfy ? 'none' : '';
   if ($('ins-nai-extra-wrap')) $('ins-nai-extra-wrap').style.display = isComfy ? 'none' : '';
   if ($('ins-comfy-section')) $('ins-comfy-section').style.display = isComfy ? '' : 'none';
   if ($('ins-lora-section')) $('ins-lora-section').style.display = isComfy ? '' : 'none';
   if ($('ins-comfy-extra-wrap')) $('ins-comfy-extra-wrap').style.display = isComfy ? '' : 'none';
   if (isComfy) renderComfyStudioPanel();
   else renderNaiStudioPanel();
+  renderEnginePresetStrip();
+  renderCanvasSizePresetStrip();
   updateCharRefVisibility();
   updatePromptPreview();
 }
@@ -284,19 +294,29 @@ function updateCharRefVisibility() {
   $('nai-charref-row').style.display = show ? 'block' : 'none';
 }
 
+function getSelectedNaiRecipe() {
+  const id = state.settings.nai?.activeRecipeId || '';
+  if (!id) return null;
+  return (state.naiRecipes || []).find((r) => r.id === id) || null;
+}
+
 function assemblePrompts() {
   const oc = getSelectedOC();
   const outfit = getSelectedOutfit(oc);
+  const naiRecipe = state.activeEngine === 'nai' ? getSelectedNaiRecipe() : null;
   const sceneTags = $('input-scene-tags').value.trim();
   const extraTags = $('input-extra-tags').value.trim();
 
   const positiveParts = [];
+  if (naiRecipe?.artistTags?.trim()) positiveParts.push(naiRecipe.artistTags.trim());
+  if (naiRecipe?.positivePrompt?.trim()) positiveParts.push(naiRecipe.positivePrompt.trim());
   if (oc?.corePrompt?.trim()) positiveParts.push(oc.corePrompt.trim());
   if (outfit?.prompt?.trim()) positiveParts.push(outfit.prompt.trim());
   if (sceneTags) positiveParts.push(sceneTags);
   if (extraTags) positiveParts.push(extraTags);
 
   const negativeParts = [];
+  if (naiRecipe?.negativePrompt?.trim()) negativeParts.push(naiRecipe.negativePrompt.trim());
   if (state.customNegativePrompt?.trim()) negativeParts.push(state.customNegativePrompt.trim());
   if (oc?.negativePrompt?.trim()) negativeParts.push(oc.negativePrompt.trim());
 
@@ -1852,18 +1872,721 @@ function updateDeleteWorkflowBtn() {
   if (btn && sel) btn.style.display = sel.value && sel.value !== 'builtin_sdxl' ? '' : 'none';
 }
 
+const NAITAG_URL = 'https://naitag.com/';
+
+function openNaitagSite() {
+  openReleasePage(NAITAG_URL).catch(() => {
+    window.open(NAITAG_URL, '_blank', 'noopener,noreferrer');
+  });
+}
+
+function persistEnginePresets() {
+  return db.setSetting('engine_presets', state.enginePresets).catch(() => {});
+}
+
+function persistCanvasSizePresets() {
+  return db.setSetting('canvas_size_presets', state.canvasSizePresets).catch(() => {});
+}
+
+function getEngineLabel(engine) {
+  return engine === 'comfy' ? 'ComfyUI' : 'NovelAI';
+}
+
+function captureCurrentEngineConfig(engine, { bindExtra = false } = {}) {
+  if (engine === 'comfy') {
+    const c = state.settings.comfy;
+    const wf = state.workflows.find((w) => w.id === c.workflowId);
+    const snap = {
+      workflowId: c.workflowId || 'builtin_sdxl',
+      workflowName: c.workflowId === 'builtin_sdxl' ? '内置标准文生图工作流' : (wf?.name || '自定义工作流'),
+      checkpoint: c.checkpoint || '',
+      baseModelType: c.baseModelType || 'diffusion',
+      steps: Number(c.steps) || 26,
+      cfg: Number(c.cfg) || 6.5,
+      sampler: c.sampler || 'euler_ancestral',
+      scheduler: c.scheduler || 'normal',
+      bindExtra: Boolean(bindExtra),
+    };
+    if (bindExtra) {
+      snap.selectedLoras = structuredClone(Array.isArray(c.selectedLoras) ? c.selectedLoras : []);
+    }
+    return snap;
+  }
+  const n = state.settings.nai;
+  const activeRecipe = getSelectedNaiRecipe();
+  const snap = {
+    model: n.model || 'nai-diffusion-5-full',
+    customModelId: n.customModelId || '',
+    steps: Number(n.steps) || 28,
+    scale: Number(n.scale) || 5.5,
+    sampler: n.sampler || 'k_euler_ancestral',
+    ucPreset: n.ucPreset || 'heavy',
+    qualityToggle: Boolean(n.qualityToggle),
+    bindExtra: Boolean(bindExtra),
+  };
+  if (bindExtra) {
+    snap.activeRecipeId = n.activeRecipeId || '';
+    snap.activeRecipeName = activeRecipe?.name || '';
+  }
+  return snap;
+}
+
+function formatNaiModelShort(model, customModelId = '') {
+  const map = {
+    'nai-diffusion-5-full': 'NAI V5 Full',
+    'nai-diffusion-5-curated': 'NAI V5 Curated',
+    'nai-diffusion-4-5-full': 'NAI V4.5 Full',
+    'nai-diffusion-4-5-curated': 'NAI V4.5 Curated',
+    'nai-diffusion-4-full': 'NAI V4 Full',
+    'nai-diffusion-3': 'NAI V3',
+  };
+  if (model === 'custom') return customModelId ? `自定义(${customModelId})` : '自定义模型';
+  return map[model] || model || 'NAI V5 Full';
+}
+
+function isEnginePresetMatchingCurrent(preset) {
+  if (!preset || preset.engine !== state.activeEngine) return false;
+  const cfg = preset.config || {};
+  if (preset.engine === 'comfy') {
+    const c = state.settings.comfy;
+    return (cfg.workflowId || 'builtin_sdxl') === (c.workflowId || 'builtin_sdxl')
+      && (cfg.checkpoint || '') === (c.checkpoint || '')
+      && (cfg.baseModelType || 'diffusion') === (c.baseModelType || 'diffusion')
+      && Number(cfg.steps || 26) === Number(c.steps || 26)
+      && Math.abs(Number(cfg.cfg || 6.5) - Number(c.cfg || 6.5)) < 0.001
+      && (cfg.sampler || 'euler_ancestral') === (c.sampler || 'euler_ancestral')
+      && (cfg.scheduler || 'normal') === (c.scheduler || 'normal');
+  }
+  const n = state.settings.nai;
+  const modelMatch = (cfg.model || 'nai-diffusion-5-full') === (n.model || 'nai-diffusion-5-full')
+    && (cfg.model !== 'custom' || (cfg.customModelId || '') === (n.customModelId || ''));
+  return modelMatch
+    && Number(cfg.steps || 28) === Number(n.steps || 28)
+    && Math.abs(Number(cfg.scale || 5.5) - Number(n.scale || 5.5)) < 0.001
+    && (cfg.sampler || 'k_euler_ancestral') === (n.sampler || 'k_euler_ancestral')
+    && (cfg.ucPreset || 'heavy') === (n.ucPreset || 'heavy')
+    && Boolean(cfg.qualityToggle) === Boolean(n.qualityToggle);
+}
+
+function formatEnginePresetSummaryHtml(engine, cfg = {}) {
+  if (engine === 'comfy') {
+    const wfName = cfg.workflowId === 'builtin_sdxl'
+      ? '内置标准文生图工作流'
+      : (state.workflows.find((w) => w.id === cfg.workflowId)?.name || cfg.workflowName || '自定义工作流');
+    const modelName = cfg.checkpoint || '不覆盖工作流自带底模';
+    const extraLine = cfg.bindExtra
+      ? `<div><strong>绑定 LoRA：</strong>${Array.isArray(cfg.selectedLoras) && cfg.selectedLoras.length ? `${cfg.selectedLoras.length} 个` : '无（切换时清空）'}</div>`
+      : '';
+    return `
+      <div><strong>工作流：</strong>${escapeHtml(wfName)}</div>
+      <div><strong>底模：</strong>${escapeHtml(modelName)}</div>
+      <div><strong>采样：</strong>${escapeHtml(cfg.sampler || 'euler_ancestral')} / ${escapeHtml(cfg.scheduler || 'normal')} · ${Number(cfg.steps || 26)} 步 · CFG ${Number(cfg.cfg || 6.5)}</div>
+      ${extraLine}
+    `;
+  }
+  const ucMap = { heavy: '强力净化', light: '轻度净化', none: '关闭' };
+  const extraLine = cfg.bindExtra
+    ? `<div><strong>绑定配方：</strong>${escapeHtml(cfg.activeRecipeName || (cfg.activeRecipeId ? '已绑定画风配方' : '不挂载配方'))}</div>`
+    : '';
+  return `
+    <div><strong>模型：</strong>${escapeHtml(formatNaiModelShort(cfg.model, cfg.customModelId))}</div>
+    <div><strong>采样：</strong>${escapeHtml(cfg.sampler || 'k_euler_ancestral')} · ${Number(cfg.steps || 28)} 步 · CFG ${Number(cfg.scale || 5.5)}</div>
+    <div><strong>质量与净化：</strong>${cfg.qualityToggle ? '官方画质增强' : '关闭画质增强'} · 反向词${ucMap[cfg.ucPreset || 'heavy'] || '强力净化'}</div>
+    ${extraLine}
+  `;
+}
+
+function formatEnginePresetOneLine(engine, cfg = {}) {
+  if (engine === 'comfy') {
+    const wfName = cfg.workflowId === 'builtin_sdxl'
+      ? '内置工作流'
+      : (state.workflows.find((w) => w.id === cfg.workflowId)?.name || cfg.workflowName || '自定义工作流');
+    const modelShort = cfg.checkpoint ? cfg.checkpoint.split(/[\\/]/).pop() : '工作流默认底模';
+    const base = `${wfName} · ${modelShort} · ${Number(cfg.steps || 26)}步 / CFG ${Number(cfg.cfg || 6.5)} · ${cfg.sampler || 'euler_ancestral'} / ${cfg.scheduler || 'normal'}`;
+    return cfg.bindExtra ? `${base} · 含 LoRA(${Array.isArray(cfg.selectedLoras) ? cfg.selectedLoras.length : 0})` : base;
+  }
+  const base = `${formatNaiModelShort(cfg.model, cfg.customModelId)} · ${Number(cfg.steps || 28)}步 / CFG ${Number(cfg.scale || 5.5)} · ${cfg.sampler || 'k_euler_ancestral'}`;
+  return cfg.bindExtra ? `${base} · 含画风配方` : base;
+}
+
+function renderEnginePresetStrip() {
+  const strip = $('studio-preset-strip');
+  const titleEl = $('studio-preset-title');
+  if (!strip) return;
+  const engine = state.activeEngine;
+  if (titleEl) titleEl.textContent = engine === 'comfy' ? 'ComfyUI 常用方案' : 'NovelAI 常用方案';
+  const list = (state.enginePresets || []).filter((p) => p.engine === engine);
+  if (!list.length) {
+    strip.innerHTML = `<span class="preset-empty-hint">调好下方模型与参数后点「+ 存当前」，即可一键切换</span>`;
+    return;
+  }
+  strip.innerHTML = list.map((p) => {
+    const active = isEnginePresetMatchingCurrent(p);
+    return `<button type="button" class="preset-pill ${active ? 'active' : ''}" data-preset-id="${escapeHtml(p.id)}" title="${escapeHtml(formatEnginePresetOneLine(engine, p.config))}">
+      <span class="preset-pill-name">${escapeHtml(p.name)}</span>
+    </button>`;
+  }).join('');
+  strip.querySelectorAll('[data-preset-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = state.enginePresets.find((p) => p.id === btn.dataset.presetId);
+      if (target) applyEnginePreset(target);
+    });
+  });
+}
+
+function applyEnginePreset(preset) {
+  if (!preset || !preset.config) return;
+  const cfg = preset.config;
+  const warnings = [];
+  if (preset.engine === 'comfy') {
+    const c = state.settings.comfy;
+    let targetWfId = cfg.workflowId || 'builtin_sdxl';
+    if (targetWfId !== 'builtin_sdxl' && !state.workflows.some((w) => w.id === targetWfId)) {
+      targetWfId = 'builtin_sdxl';
+      warnings.push('原自定义工作流已删除，已回退到内置工作流');
+    }
+    c.workflowId = targetWfId;
+    c.checkpoint = cfg.checkpoint || '';
+    c.baseModelType = cfg.baseModelType || 'diffusion';
+    c.steps = Math.min(80, Math.max(1, Number(cfg.steps) || 26));
+    c.cfg = Math.min(20, Math.max(1, Number(cfg.cfg) || 6.5));
+    c.sampler = cfg.sampler || 'euler_ancestral';
+    c.scheduler = cfg.scheduler || 'normal';
+    if (cfg.bindExtra) {
+      c.selectedLoras = structuredClone(Array.isArray(cfg.selectedLoras) ? cfg.selectedLoras : []);
+    }
+    persistComfySettings();
+    renderComfyStudioPanel();
+  } else {
+    const n = state.settings.nai;
+    n.model = cfg.model || 'nai-diffusion-5-full';
+    n.customModelId = cfg.customModelId || '';
+    n.steps = Math.min(50, Math.max(1, Number(cfg.steps) || 28));
+    n.scale = Math.min(15, Math.max(1, Number(cfg.scale) || 5.5));
+    n.sampler = cfg.sampler || 'k_euler_ancestral';
+    n.ucPreset = cfg.ucPreset || 'heavy';
+    n.qualityToggle = Boolean(cfg.qualityToggle);
+    if (cfg.bindExtra) {
+      const targetRecId = cfg.activeRecipeId || '';
+      if (targetRecId && !state.naiRecipes.some((r) => r.id === targetRecId)) {
+        n.activeRecipeId = '';
+        warnings.push('原绑定的画风配方已删除');
+      } else {
+        n.activeRecipeId = targetRecId;
+      }
+    }
+    persistNaiSettings();
+    renderNaiStudioPanel();
+    updatePromptPreview();
+  }
+  renderEnginePresetStrip();
+  if ($('modal-engine-presets')?.style.display === 'flex') renderEnginePresetsModal();
+  const suffix = warnings.length ? `（${warnings.join('，')}）` : '';
+  showToast(`已切换方案「${preset.name}」${suffix}`, warnings.length ? 3400 : 2200);
+}
+
+function openEnginePresetsModal() {
+  renderEnginePresetsModal();
+  $('modal-engine-presets').style.display = 'flex';
+}
+
+function renderEnginePresetsModal() {
+  const engine = state.activeEngine;
+  const titleEl = $('modal-engine-presets-title');
+  const listEl = $('engine-presets-list');
+  if (titleEl) titleEl.textContent = `${getEngineLabel(engine)} 常用方案管理`;
+  if (!listEl) return;
+
+  const list = (state.enginePresets || []).filter((p) => p.engine === engine);
+  if (!list.length) {
+    listEl.innerHTML = `<div class="empty-state">尚未保存 ${getEngineLabel(engine)} 常用方案，点右上角「+ 存当前为方案」即可快速保存当前模型、工作流与采样参数。</div>`;
+    return;
+  }
+
+  listEl.innerHTML = list.map((p) => {
+    const isAct = isEnginePresetMatchingCurrent(p);
+    return `<div class="preset-manage-card ${isAct ? 'active' : ''}" data-pid="${escapeHtml(p.id)}">
+      <div class="preset-manage-head">
+        <div class="preset-manage-name">${escapeHtml(p.name)}</div>
+        ${isAct ? '<span class="meta-tag">当前一致</span>' : ''}
+      </div>
+      <div class="preset-manage-meta">${escapeHtml(formatEnginePresetOneLine(engine, p.config))}</div>
+      <div class="preset-manage-actions">
+        <button type="button" class="btn-primary sm btn-preset-apply">套用</button>
+        <button type="button" class="btn-soft sm btn-preset-overwrite" title="把此刻参数栏的设置覆盖写入该方案">用当前覆写</button>
+        <button type="button" class="btn-soft sm btn-preset-edit">编辑</button>
+        <button type="button" class="btn-danger-ghost sm btn-preset-del">删除</button>
+      </div>
+    </div>`;
+  }).join('');
+
+  listEl.querySelectorAll('.preset-manage-card').forEach((card) => {
+    const id = card.dataset.pid || '';
+    const preset = state.enginePresets.find((p) => p.id === id);
+    if (!preset) return;
+    card.querySelector('.btn-preset-apply')?.addEventListener('click', () => {
+      applyEnginePreset(preset);
+      $('modal-engine-presets').style.display = 'none';
+    });
+    card.querySelector('.btn-preset-overwrite')?.addEventListener('click', async () => {
+      const bindExtra = Boolean(preset.config?.bindExtra);
+      preset.config = captureCurrentEngineConfig(preset.engine, { bindExtra });
+      preset.updatedAt = Date.now();
+      await persistEnginePresets();
+      renderEnginePresetStrip();
+      renderEnginePresetsModal();
+      showToast(`已用当前参数更新「${preset.name}」`);
+    });
+    card.querySelector('.btn-preset-edit')?.addEventListener('click', () => openEnginePresetEditor(preset));
+    card.querySelector('.btn-preset-del')?.addEventListener('click', async () => {
+      state.enginePresets = state.enginePresets.filter((p) => p.id !== id);
+      await persistEnginePresets();
+      renderEnginePresetStrip();
+      renderEnginePresetsModal();
+      showToast(`已删除方案「${preset.name}」`);
+    });
+  });
+}
+
+function updatePresetEditorSummary() {
+  const box = $('preset-editor-summary');
+  if (!box || !state.editingPresetDraft) return;
+  const { engine, baseConfig } = state.editingPresetDraft;
+  const bindExtra = Boolean($('preset-editor-bind-extra')?.checked);
+  let previewCfg;
+  if (state.editingPresetId) {
+    previewCfg = { ...baseConfig, bindExtra };
+    if (bindExtra && !baseConfig.bindExtra) {
+      const curSnap = captureCurrentEngineConfig(engine, { bindExtra: true });
+      if (engine === 'comfy') previewCfg.selectedLoras = curSnap.selectedLoras;
+      else {
+        previewCfg.activeRecipeId = curSnap.activeRecipeId;
+        previewCfg.activeRecipeName = curSnap.activeRecipeName;
+      }
+    }
+  } else {
+    previewCfg = captureCurrentEngineConfig(engine, { bindExtra });
+  }
+  box.innerHTML = formatEnginePresetSummaryHtml(engine, previewCfg);
+}
+
+function openEnginePresetEditor(preset = null) {
+  const engine = preset?.engine || state.activeEngine;
+  const bindExtra = Boolean(preset?.config?.bindExtra);
+  state.editingPresetId = preset?.id || null;
+  state.editingPresetDraft = {
+    engine,
+    baseConfig: preset ? structuredClone(preset.config) : captureCurrentEngineConfig(engine, { bindExtra: false }),
+  };
+
+  if ($('modal-preset-editor-title')) {
+    $('modal-preset-editor-title').textContent = preset
+      ? `编辑 ${getEngineLabel(engine)} 方案`
+      : `保存当前为 ${getEngineLabel(engine)} 方案`;
+  }
+  if ($('preset-editor-name')) {
+    const defaultName = preset?.name || (
+      engine === 'comfy'
+        ? (state.settings.comfy.checkpoint ? state.settings.comfy.checkpoint.split(/[\\/]/).pop().replace(/\.(safetensors|ckpt|gguf)$/i, '').slice(0, 22) : '')
+        : formatNaiModelShort(state.settings.nai.model, state.settings.nai.customModelId)
+    );
+    $('preset-editor-name').value = defaultName;
+  }
+  if ($('preset-editor-bind-extra')) $('preset-editor-bind-extra').checked = bindExtra;
+  if ($('preset-editor-bind-label')) {
+    $('preset-editor-bind-label').textContent = engine === 'comfy'
+      ? '同时绑定当前 LoRA 组合'
+      : '同时绑定当前画风配方';
+  }
+  if ($('preset-editor-bind-hint')) {
+    $('preset-editor-bind-hint').textContent = engine === 'comfy'
+      ? '默认不勾选，切换方案时只切工作流、底模和采样参数，保留当前已选 LoRA。'
+      : '默认不勾选，切换方案时只切模型和采样参数，保留当前挂载的画风配方。';
+  }
+  if ($('btn-delete-engine-preset')) $('btn-delete-engine-preset').style.display = preset ? '' : 'none';
+  if ($('btn-save-engine-preset')) $('btn-save-engine-preset').textContent = preset ? '保存修改' : '保存方案';
+  updatePresetEditorSummary();
+  $('modal-engine-preset-editor').style.display = 'flex';
+  setTimeout(() => $('preset-editor-name')?.focus(), 40);
+}
+
+/* ==================== 画布尺寸模板（通用独立管理） ==================== */
+function getCurrentCanvasDimensions() {
+  return {
+    width: clampCanvasDim(state.settings.nai.width, 832),
+    height: clampCanvasDim(state.settings.nai.height, 1216),
+  };
+}
+
+function renderCanvasSizePresetStrip() {
+  const strip = $('studio-size-preset-strip');
+  if (!strip) return;
+  const list = Array.isArray(state.canvasSizePresets) ? state.canvasSizePresets : [];
+  if (!list.length) {
+    strip.innerHTML = '';
+    return;
+  }
+  const { width: curW, height: curH } = getCurrentCanvasDimensions();
+  strip.innerHTML = list.map((item) => {
+    const isAct = Number(item.width) === curW && Number(item.height) === curH;
+    const dimText = `${item.width}×${item.height}`;
+    const showName = item.name && item.name.trim() && item.name.trim() !== dimText;
+    return `<button type="button" class="preset-pill ${isAct ? 'active' : ''}" data-size-preset-id="${escapeHtml(item.id)}" title="${escapeHtml(showName ? `${item.name} (${dimText})` : dimText)}">
+      ${showName ? `<span class="preset-pill-name">${escapeHtml(item.name)}</span><span class="preset-pill-sub">${dimText}</span>` : `<span class="preset-pill-name">${dimText}</span>`}
+    </button>`;
+  }).join('');
+  strip.querySelectorAll('[data-size-preset-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = state.canvasSizePresets.find((x) => x.id === btn.dataset.sizePresetId);
+      if (!target) return;
+      setCanvasSize(target.width, target.height, { persist: true, syncInputs: true });
+      showToast(`已切换画布尺寸：${target.name ? `${target.name} ` : ''}${target.width}×${target.height}`, 1800);
+    });
+  });
+}
+
+function openCanvasSizePresetsModal() {
+  syncCanvasSizeFromInputs({ persist: false });
+  const { width, height } = getCurrentCanvasDimensions();
+  if ($('size-preset-name-input')) $('size-preset-name-input').value = '';
+  if ($('size-preset-w-input')) $('size-preset-w-input').value = String(width);
+  if ($('size-preset-h-input')) $('size-preset-h-input').value = String(height);
+  renderCanvasSizePresetsModal();
+  $('modal-size-presets').style.display = 'flex';
+}
+
+function renderCanvasSizePresetsModal() {
+  const listEl = $('size-presets-list');
+  if (!listEl) return;
+  const list = Array.isArray(state.canvasSizePresets) ? state.canvasSizePresets : [];
+  if (!list.length) {
+    listEl.innerHTML = '<div class="empty-state">还没有保存画布尺寸模板，可在上方填好宽高直接添加（NAI 与 ComfyUI 通用）。</div>';
+    return;
+  }
+  const { width: curW, height: curH } = getCurrentCanvasDimensions();
+  listEl.innerHTML = list.map((item) => {
+    const isAct = Number(item.width) === curW && Number(item.height) === curH;
+    const ratioHint = formatCanvasSizeHint(item.width, item.height);
+    const title = item.name?.trim() || `${item.width}×${item.height}`;
+    return `<div class="size-manage-row ${isAct ? 'active' : ''}" data-spid="${escapeHtml(item.id)}">
+      <div class="size-manage-info">
+        <div class="size-manage-title">${escapeHtml(title)}</div>
+        <div class="size-manage-dim">${item.width} × ${item.height} · ${escapeHtml(ratioHint)}</div>
+      </div>
+      <div class="head-inline-actions">
+        <button type="button" class="btn-primary sm btn-size-preset-apply">套用</button>
+        <button type="button" class="btn-danger-ghost sm btn-size-preset-del">删除</button>
+      </div>
+    </div>`;
+  }).join('');
+
+  listEl.querySelectorAll('.size-manage-row').forEach((row) => {
+    const id = row.dataset.spid || '';
+    const item = state.canvasSizePresets.find((x) => x.id === id);
+    if (!item) return;
+    row.querySelector('.btn-size-preset-apply')?.addEventListener('click', () => {
+      setCanvasSize(item.width, item.height, { persist: true, syncInputs: true });
+      $('modal-size-presets').style.display = 'none';
+      showToast(`已切换画布尺寸：${item.width}×${item.height}`);
+    });
+    row.querySelector('.btn-size-preset-del')?.addEventListener('click', async () => {
+      state.canvasSizePresets = state.canvasSizePresets.filter((x) => x.id !== id);
+      await persistCanvasSizePresets();
+      renderCanvasSizePresetStrip();
+      renderCanvasSizePresetsModal();
+      showToast('已删除该尺寸模板');
+    });
+  });
+}
+
+async function addCanvasSizePreset({ name = '', width, height } = {}) {
+  const w = clampCanvasDim(width, 832);
+  const h = clampCanvasDim(height, 1216);
+  const cleanName = String(name || '').trim() || formatCanvasSizeHint(w, h).split('·')[0].trim();
+  const duplicate = state.canvasSizePresets.find((x) => Number(x.width) === w && Number(x.height) === h);
+  if (duplicate) {
+    if (String(name || '').trim()) {
+      duplicate.name = cleanName;
+      duplicate.updatedAt = Date.now();
+      await persistCanvasSizePresets();
+      renderCanvasSizePresetStrip();
+      if ($('modal-size-presets')?.style.display === 'flex') renderCanvasSizePresetsModal();
+      showToast(`已更新尺寸模板「${cleanName}」(${w}×${h})`);
+    } else {
+      showToast(`尺寸模板 ${w}×${h} 已存在`);
+    }
+    return duplicate;
+  }
+  const item = {
+    id: `sz_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    name: cleanName,
+    width: w,
+    height: h,
+    createdAt: Date.now(),
+  };
+  state.canvasSizePresets.push(item);
+  await persistCanvasSizePresets();
+  renderCanvasSizePresetStrip();
+  if ($('modal-size-presets')?.style.display === 'flex') renderCanvasSizePresetsModal();
+  showToast(`已保存尺寸模板：${cleanName} (${w}×${h})`);
+  return item;
+}
+
 function persistNaiSettings() {
   return db.setSetting('nai', state.settings.nai).catch(() => {});
 }
 
+function persistNaiRecipes() {
+  return db.setSetting('nai_recipes', state.naiRecipes).catch(() => {});
+}
+
+function setActiveNaiRecipe(recipeId, { silent = false } = {}) {
+  const nextId = String(recipeId || '');
+  state.settings.nai.activeRecipeId = nextId;
+  persistNaiSettings();
+  renderNaiRecipeStudioBox();
+  if ($('modal-nai-recipe-list')?.style.display === 'flex') {
+    renderNaiRecipeListModal();
+  }
+  updatePromptPreview();
+  if (!silent) {
+    if (nextId) {
+      const target = state.naiRecipes.find((r) => r.id === nextId);
+      if (target) showToast(`已挂载配方「${target.name}」`);
+    } else {
+      showToast('已取消挂载画风配方');
+    }
+  }
+}
+
+function renderNaiRecipeCoverPreview() {
+  const box = $('nai-recipe-cover-preview');
+  const clearBtn = $('btn-clear-nai-recipe-cover');
+  if (box) {
+    box.innerHTML = state.editingNaiRecipeCoverDataUrl
+      ? `<img src="${state.editingNaiRecipeCoverDataUrl}" alt="参考封面" />`
+      : '<span>参考封面</span>';
+  }
+  if (clearBtn) {
+    clearBtn.style.display = state.editingNaiRecipeCoverDataUrl ? '' : 'none';
+  }
+}
+
+function renderNaiRecipeStudioBox() {
+  const box = $('studio-nai-recipe-box');
+  const countEl = $('studio-nai-recipe-count');
+  if (!box) return;
+  const recipes = Array.isArray(state.naiRecipes) ? state.naiRecipes : [];
+  const active = getSelectedNaiRecipe();
+
+  if (countEl) {
+    countEl.textContent = active
+      ? `已挂载 · 共 ${recipes.length} 套`
+      : (recipes.length ? `${recipes.length} 套配方` : '未挂载');
+  }
+
+  if (!recipes.length) {
+    box.innerHTML = '<div class="hint-text">暂未创建画风配方，点「+ 新建配方」保存常用画师串与正/负面方案</div>';
+    return;
+  }
+
+  const parts = [];
+  if (active) {
+    const thumbHtml = active.coverDataUrl
+      ? `<img src="${active.coverDataUrl}" alt="${escapeHtml(active.name)}" />`
+      : escapeHtml((active.name || '配').slice(0, 1));
+    const subText = active.artistTags?.trim() || active.positivePrompt?.trim() || active.negativePrompt?.trim() || '未填写提示词';
+    parts.push(`
+      <div class="nai-active-recipe-card">
+        <div class="nai-active-recipe-thumb">${thumbHtml}</div>
+        <div class="nai-active-recipe-info">
+          <div class="nai-active-recipe-name">${escapeHtml(active.name)}</div>
+          <div class="nai-active-recipe-sub">${escapeHtml(subText)}</div>
+        </div>
+        <div class="nai-active-recipe-actions">
+          <button type="button" class="nai-recipe-mini-btn" id="btn-studio-edit-nai-recipe">编辑</button>
+          <button type="button" class="nai-recipe-mini-btn" id="btn-studio-clear-nai-recipe" title="取消挂载">✕</button>
+        </div>
+      </div>
+    `);
+  }
+
+  const chipsHtml = recipes.slice(0, 12).map((r) => {
+    const isAct = active && active.id === r.id;
+    const avatar = r.coverDataUrl
+      ? `<img class="nai-recipe-chip-avatar" src="${r.coverDataUrl}" alt="" />`
+      : '';
+    return `<button type="button" class="nai-recipe-chip ${isAct ? 'active' : ''}" data-nai-recipe-id="${escapeHtml(r.id)}" title="${escapeHtml(r.name)}">${avatar}<span>${escapeHtml(r.name)}</span></button>`;
+  }).join('');
+  parts.push(`<div class="nai-recipe-quick-strip no-bar">${chipsHtml}</div>`);
+
+  box.innerHTML = parts.join('');
+  $('btn-studio-edit-nai-recipe')?.addEventListener('click', () => {
+    if (active) openNaiRecipeEditor(active);
+  });
+  $('btn-studio-clear-nai-recipe')?.addEventListener('click', () => setActiveNaiRecipe(''));
+  box.querySelectorAll('[data-nai-recipe-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.naiRecipeId || '';
+      setActiveNaiRecipe(active && active.id === id ? '' : id);
+    });
+  });
+}
+
+function openNaiRecipeListModal() {
+  if ($('nai-recipe-search-input')) $('nai-recipe-search-input').value = '';
+  renderNaiRecipeListModal();
+  $('modal-nai-recipe-list').style.display = 'flex';
+}
+
+function renderNaiRecipeListModal() {
+  const grid = $('nai-recipe-list-grid');
+  const statusEl = $('nai-recipe-list-status');
+  const clearBtn = $('btn-nai-recipe-clear-active');
+  if (!grid) return;
+
+  const query = ($('nai-recipe-search-input')?.value || '').trim().toLowerCase();
+  const activeId = state.settings.nai?.activeRecipeId || '';
+  if (clearBtn) clearBtn.style.display = activeId ? '' : 'none';
+
+  const all = Array.isArray(state.naiRecipes) ? state.naiRecipes : [];
+  const list = query
+    ? all.filter((r) =>
+        (r.name || '').toLowerCase().includes(query)
+        || (r.artistTags || '').toLowerCase().includes(query)
+        || (r.positivePrompt || '').toLowerCase().includes(query)
+        || (r.negativePrompt || '').toLowerCase().includes(query))
+    : all;
+
+  if (statusEl) {
+    statusEl.textContent = all.length
+      ? `共 ${all.length} 套配方${query ? `（筛选出 ${list.length} 套）` : ''} · 挂载后自动将「画师串 + 正面方案」拼在画面词前面`
+      : '尚未创建任何画风配方，可点右上角「+ 新建」添加，或先去 naitag 挑选画师串';
+  }
+
+  if (!list.length) {
+    grid.innerHTML = `<div class="empty-state">${all.length ? '没有匹配当前搜索词的配方' : '还没有保存 NAI 画风配方，点右上角「+ 新建」创建你的第一套画师串配方吧'}</div>`;
+    return;
+  }
+
+  grid.innerHTML = list.map((r) => {
+    const isAct = r.id === activeId;
+    const thumbHtml = r.coverDataUrl
+      ? `<img src="${r.coverDataUrl}" alt="${escapeHtml(r.name)}" loading="lazy" />`
+      : '<div class="lm-card-placeholder">无封面</div>';
+    const snippets = [];
+    if (r.artistTags?.trim()) {
+      snippets.push(`<div class="nai-recipe-snippet"><strong>画师串：</strong>${escapeHtml(r.artistTags.trim())}</div>`);
+    }
+    if (r.positivePrompt?.trim()) {
+      snippets.push(`<div class="nai-recipe-snippet"><strong>正面：</strong>${escapeHtml(r.positivePrompt.trim())}</div>`);
+    }
+    if (r.negativePrompt?.trim()) {
+      snippets.push(`<div class="nai-recipe-snippet"><strong>负面：</strong>${escapeHtml(r.negativePrompt.trim())}</div>`);
+    }
+    return `<div class="recipe-card nai-recipe-card ${isAct ? 'active' : ''}" data-nrid="${escapeHtml(r.id)}">
+      <div class="recipe-thumb">${thumbHtml}</div>
+      <div class="recipe-info">
+        <div class="recipe-title-row">
+          <div class="recipe-title">${escapeHtml(r.name)}</div>
+          ${isAct ? '<span class="meta-tag">使用中</span>' : ''}
+        </div>
+        ${snippets.join('') || '<div class="hint-text">尚未填写提示词内容</div>'}
+        <div class="recipe-actions">
+          <button type="button" class="${isAct ? 'btn-soft' : 'btn-primary'} sm btn-nai-recipe-toggle">${isAct ? '取消挂载' : '挂载使用'}</button>
+          <button type="button" class="btn-soft sm btn-nai-recipe-edit">编辑</button>
+          <button type="button" class="btn-soft sm btn-nai-recipe-copy">复制词</button>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+
+  grid.querySelectorAll('.nai-recipe-card').forEach((card) => {
+    const id = card.dataset.nrid || '';
+    const recipe = state.naiRecipes.find((r) => r.id === id);
+    if (!recipe) return;
+    card.querySelector('.btn-nai-recipe-toggle')?.addEventListener('click', () => {
+      const nextId = state.settings.nai.activeRecipeId === id ? '' : id;
+      setActiveNaiRecipe(nextId);
+      if (nextId) $('modal-nai-recipe-list').style.display = 'none';
+    });
+    card.querySelector('.btn-nai-recipe-edit')?.addEventListener('click', () => openNaiRecipeEditor(recipe));
+    card.querySelector('.btn-nai-recipe-copy')?.addEventListener('click', () => {
+      const merged = [recipe.artistTags?.trim(), recipe.positivePrompt?.trim()].filter(Boolean).join(', ');
+      if (!merged) {
+        showToast('该配方还没有可复制的画师串或正面词');
+        return;
+      }
+      copyTextToClipboard(merged, `已复制「${recipe.name}」正向配方词`);
+    });
+  });
+}
+
+function openNaiRecipeEditor(recipe = null) {
+  state.editingNaiRecipeId = recipe?.id || null;
+  state.editingNaiRecipeCoverDataUrl = recipe?.coverDataUrl || '';
+  if ($('modal-nai-recipe-title')) {
+    $('modal-nai-recipe-title').textContent = recipe ? '编辑 NAI 画风配方' : '新建 NAI 画风配方';
+  }
+  if ($('nai-recipe-name')) $('nai-recipe-name').value = recipe?.name || '';
+  if ($('nai-recipe-artist')) $('nai-recipe-artist').value = recipe?.artistTags || '';
+  if ($('nai-recipe-positive')) $('nai-recipe-positive').value = recipe?.positivePrompt || '';
+  if ($('nai-recipe-negative')) $('nai-recipe-negative').value = recipe?.negativePrompt || '';
+  if ($('input-nai-recipe-cover')) $('input-nai-recipe-cover').value = '';
+  if ($('btn-delete-nai-recipe')) $('btn-delete-nai-recipe').style.display = recipe ? '' : 'none';
+  if ($('btn-save-nai-recipe')) $('btn-save-nai-recipe').textContent = recipe ? '保存修改' : '保存并挂载';
+  renderNaiRecipeCoverPreview();
+  $('modal-nai-recipe-editor').style.display = 'flex';
+}
+
+function openAppGalleryImagePicker({ title = '从 APP 画册选择图片', onPick }) {
+  const grid = $('oc-gal-pick-grid');
+  if (!grid) return;
+  if ($('modal-oc-gal-title')) $('modal-oc-gal-title').textContent = title;
+  if (!state.gallery.length) {
+    grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;padding:36px 12px;">APP 画册里还没有收藏的作品，先去创作页生成并收藏一张吧。</div>';
+  } else {
+    grid.innerHTML = state.gallery.map((item, idx) => `
+      <button type="button" class="oc-gal-pick-item" data-oc-gal-idx="${idx}" title="点击选择">
+        <img src="${item.imageDataUrl}" alt="画册作品" loading="lazy" />
+      </button>`).join('');
+    grid.querySelectorAll('[data-oc-gal-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const picked = state.gallery[Number(btn.dataset.ocGalIdx)];
+        if (!picked?.imageDataUrl) return;
+        $('modal-oc-gallery-picker').style.display = 'none';
+        onPick?.(picked.imageDataUrl);
+      });
+    });
+  }
+  $('modal-oc-gallery-picker').style.display = 'flex';
+}
+
 function renderNaiStudioPanel() {
   const n = state.settings.nai;
-  if ($('studio-nai-model')) $('studio-nai-model').value = n.model || 'nai-diffusion-4-5-full';
+  const modelSel = $('studio-nai-model');
+  const customInput = $('studio-nai-custom-model');
+  const curModel = n.model || 'nai-diffusion-5-full';
+  if (modelSel) {
+    const knownVals = Array.from(modelSel.options).map((o) => o.value);
+    if (knownVals.includes(curModel)) {
+      modelSel.value = curModel;
+    } else {
+      modelSel.value = 'custom';
+      if (!n.customModelId) n.customModelId = curModel;
+    }
+  }
+  if (customInput) {
+    const isCustom = modelSel ? modelSel.value === 'custom' : curModel === 'custom';
+    customInput.style.display = isCustom ? '' : 'none';
+    customInput.value = n.customModelId || '';
+  }
   if ($('studio-nai-steps')) $('studio-nai-steps').value = n.steps ?? 28;
   if ($('studio-nai-scale')) $('studio-nai-scale').value = n.scale ?? 5.5;
   if ($('studio-nai-sampler')) $('studio-nai-sampler').value = n.sampler || 'k_euler_ancestral';
   if ($('studio-nai-uc')) $('studio-nai-uc').value = n.ucPreset || 'heavy';
   if ($('studio-nai-quality')) $('studio-nai-quality').checked = Boolean(n.qualityToggle);
+  renderNaiRecipeStudioBox();
 }
 
 function persistComfySettings() {
@@ -1978,6 +2701,7 @@ async function handleSyncComfy(fromSettings = false) {
     }
     await persistComfySettings();
     renderComfyStudioPanel();
+    renderEnginePresetStrip();
     const lmText = res.hasLoraManager ? '已检测到 LoRA Manager' : '未检测到 LoRA Manager（仅使用原生 LoRA）';
     if (resultEl) resultEl.textContent = `连接成功：${res.deviceName}（扩散模型 ${res.diffusionModels.length} 个、传统底模 ${res.checkpoints.length} 个，${lmText}）`;
     showToast(`已同步 ${res.diffusionModels.length + res.checkpoints.length} 个底模`);
@@ -2934,7 +3658,7 @@ function applyRecipe(recipe, mode = 'loras') {
     }
     updatePromptPreview();
   }
-  persistComfySettings(); renderComfyStudioPanel(); $('modal-recipe-picker').style.display = 'none';
+  persistComfySettings(); renderComfyStudioPanel(); renderEnginePresetStrip(); $('modal-recipe-picker').style.display = 'none';
   const warn = missingCount > 0 ? `（跳过 ${missingCount} 个本地缺失 LoRA）` : '';
   showToast(mode === 'full' ? `已完整套用配方「${recipe.title}」${warn}` : `已套用配方中的 ${validLoras.length} 个 LoRA${warn}`, 3200);
 }
@@ -3029,6 +3753,7 @@ function setCanvasSize(w, h, { persist = true, syncInputs = true } = {}) {
   }
   const hint = $('ins-ratio-hint');
   if (hint) hint.textContent = formatCanvasSizeHint(width, height);
+  renderCanvasSizePresetStrip();
   if (persist) persistCanvasSize();
   return { width, height };
 }
@@ -3757,27 +4482,14 @@ function bindEvents() {
   $('oc-portrait-preview').addEventListener('click', () => $('input-oc-portrait').click());
   $('btn-pick-oc-portrait').addEventListener('click', () => $('input-oc-portrait').click());
   $('btn-pick-oc-portrait-gallery')?.addEventListener('click', () => {
-    const grid = $('oc-gal-pick-grid');
-    if (!grid) return;
-    if (!state.gallery.length) {
-      grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;padding:36px 12px;">APP 画册里还没有收藏的作品，先去创作页生成并收藏一张吧。</div>';
-    } else {
-      grid.innerHTML = state.gallery.map((item, idx) => `
-        <button type="button" class="oc-gal-pick-item" data-oc-gal-idx="${idx}" title="选为 OC 立绘">
-          <img src="${item.imageDataUrl}" alt="画册作品" loading="lazy" />
-        </button>`).join('');
-      grid.querySelectorAll('[data-oc-gal-idx]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const picked = state.gallery[Number(btn.dataset.ocGalIdx)];
-          if (!picked?.imageDataUrl) return;
-          state.editingPortraitDataUrl = picked.imageDataUrl;
-          $('oc-portrait-preview').innerHTML = `<img src="${state.editingPortraitDataUrl}" alt="立绘" />`;
-          $('modal-oc-gallery-picker').style.display = 'none';
-          showToast('已从 APP 画册选为 OC 立绘');
-        });
-      });
-    }
-    $('modal-oc-gallery-picker').style.display = 'flex';
+    openAppGalleryImagePicker({
+      title: '从 APP 画册选择立绘',
+      onPick: (dataUrl) => {
+        state.editingPortraitDataUrl = dataUrl;
+        $('oc-portrait-preview').innerHTML = `<img src="${state.editingPortraitDataUrl}" alt="立绘" />`;
+        showToast('已从 APP 画册选为 OC 立绘');
+      },
+    });
   });
   $('input-oc-portrait').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
@@ -3857,14 +4569,222 @@ function bindEvents() {
   $('btn-test-comfy').addEventListener('click', () => handleSyncComfy(true));
   $('btn-comfy-quick-sync').addEventListener('click', () => handleSyncComfy(false));
   $('btn-studio-import-wf').addEventListener('click', () => $('input-comfy-wf-file').click());
-  $('studio-nai-model')?.addEventListener('change', (e) => { state.settings.nai.model = e.target.value; persistNaiSettings(); });
-  $('studio-nai-steps')?.addEventListener('change', (e) => { state.settings.nai.steps = Math.min(50, Math.max(1, Number(e.target.value) || 28)); e.target.value = state.settings.nai.steps; persistNaiSettings(); });
-  $('studio-nai-scale')?.addEventListener('change', (e) => { state.settings.nai.scale = Math.min(15, Math.max(1, Number(e.target.value) || 5.5)); e.target.value = state.settings.nai.scale; persistNaiSettings(); });
-  $('studio-nai-sampler')?.addEventListener('change', (e) => { state.settings.nai.sampler = e.target.value; persistNaiSettings(); });
-  $('studio-nai-uc')?.addEventListener('change', (e) => { state.settings.nai.ucPreset = e.target.value; persistNaiSettings(); });
-  $('studio-nai-quality')?.addEventListener('change', (e) => { state.settings.nai.qualityToggle = e.target.checked; persistNaiSettings(); });
+  $('studio-nai-model')?.addEventListener('change', (e) => {
+    state.settings.nai.model = e.target.value;
+    const customInput = $('studio-nai-custom-model');
+    if (customInput) {
+      const isCustom = e.target.value === 'custom';
+      customInput.style.display = isCustom ? '' : 'none';
+      if (isCustom) setTimeout(() => customInput.focus(), 30);
+    }
+    persistNaiSettings();
+    renderEnginePresetStrip();
+  });
+  $('studio-nai-custom-model')?.addEventListener('change', (e) => {
+    state.settings.nai.customModelId = e.target.value.trim();
+    persistNaiSettings();
+    renderEnginePresetStrip();
+  });
+  $('studio-nai-custom-model')?.addEventListener('input', (e) => {
+    state.settings.nai.customModelId = e.target.value.trim();
+  });
+  $('btn-open-naitag')?.addEventListener('click', openNaitagSite);
+  $('btn-nai-recipe-list-naitag')?.addEventListener('click', openNaitagSite);
+  $('btn-nai-recipe-editor-naitag')?.addEventListener('click', openNaitagSite);
+  $('btn-open-nai-recipe-manager')?.addEventListener('click', openNaiRecipeListModal);
+  $('btn-new-nai-recipe')?.addEventListener('click', () => openNaiRecipeEditor(null));
+  $('btn-nai-recipe-list-new')?.addEventListener('click', () => openNaiRecipeEditor(null));
+  $('btn-nai-recipe-clear-active')?.addEventListener('click', () => setActiveNaiRecipe(''));
+  $('nai-recipe-search-input')?.addEventListener('input', renderNaiRecipeListModal);
+  $('nai-recipe-cover-preview')?.addEventListener('click', () => $('input-nai-recipe-cover')?.click());
+  $('btn-pick-nai-recipe-cover')?.addEventListener('click', () => $('input-nai-recipe-cover')?.click());
+  $('btn-pick-nai-recipe-cover-gallery')?.addEventListener('click', () => {
+    openAppGalleryImagePicker({
+      title: '从 APP 画册选择配方封面',
+      onPick: (dataUrl) => {
+        state.editingNaiRecipeCoverDataUrl = dataUrl;
+        renderNaiRecipeCoverPreview();
+        showToast('已从 APP 画册选为配方封面');
+      },
+    });
+  });
+  $('btn-clear-nai-recipe-cover')?.addEventListener('click', () => {
+    state.editingNaiRecipeCoverDataUrl = '';
+    if ($('input-nai-recipe-cover')) $('input-nai-recipe-cover').value = '';
+    renderNaiRecipeCoverPreview();
+  });
+  $('input-nai-recipe-cover')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      state.editingNaiRecipeCoverDataUrl = await compressImageFile(file, 640, 0.85);
+      renderNaiRecipeCoverPreview();
+    } catch (err) {
+      showToast(err.message || '封面图读取失败');
+    }
+  });
+  $('btn-save-nai-recipe')?.addEventListener('click', async () => {
+    const name = ($('nai-recipe-name')?.value || '').trim();
+    const artistTags = ($('nai-recipe-artist')?.value || '').trim();
+    const positivePrompt = ($('nai-recipe-positive')?.value || '').trim();
+    const negativePrompt = ($('nai-recipe-negative')?.value || '').trim();
+    if (!name) {
+      showToast('请填写配方名称');
+      return;
+    }
+    if (!artistTags && !positivePrompt && !negativePrompt) {
+      showToast('画师串、正面方案和负面方案请至少填写一项');
+      return;
+    }
+    const now = Date.now();
+    const isEdit = Boolean(state.editingNaiRecipeId);
+    let savedId = state.editingNaiRecipeId;
+    if (isEdit) {
+      const idx = state.naiRecipes.findIndex((r) => r.id === state.editingNaiRecipeId);
+      if (idx >= 0) {
+        state.naiRecipes[idx] = {
+          ...state.naiRecipes[idx],
+          name,
+          artistTags,
+          positivePrompt,
+          negativePrompt,
+          coverDataUrl: state.editingNaiRecipeCoverDataUrl || '',
+          updatedAt: now,
+        };
+      }
+    } else {
+      savedId = `nr_${now}_${Math.random().toString(36).slice(2, 6)}`;
+      state.naiRecipes.unshift({
+        id: savedId,
+        name,
+        artistTags,
+        positivePrompt,
+        negativePrompt,
+        coverDataUrl: state.editingNaiRecipeCoverDataUrl || '',
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    await persistNaiRecipes();
+    if (!isEdit) {
+      state.settings.nai.activeRecipeId = savedId;
+      await persistNaiSettings();
+    }
+    $('modal-nai-recipe-editor').style.display = 'none';
+    renderNaiRecipeStudioBox();
+    if ($('modal-nai-recipe-list')?.style.display === 'flex') {
+      renderNaiRecipeListModal();
+    }
+    updatePromptPreview();
+    showToast(isEdit ? `已更新配方「${name}」` : `已保存并挂载配方「${name}」`);
+  });
+  $('btn-delete-nai-recipe')?.addEventListener('click', async () => {
+    const id = state.editingNaiRecipeId;
+    if (!id) return;
+    state.naiRecipes = state.naiRecipes.filter((r) => r.id !== id);
+    await persistNaiRecipes();
+    if (state.settings.nai.activeRecipeId === id) {
+      state.settings.nai.activeRecipeId = '';
+      await persistNaiSettings();
+    }
+    $('modal-nai-recipe-editor').style.display = 'none';
+    renderNaiRecipeStudioBox();
+    if ($('modal-nai-recipe-list')?.style.display === 'flex') {
+      renderNaiRecipeListModal();
+    }
+    updatePromptPreview();
+    showToast('已删除该 NAI 配方');
+  });
+  $('btn-save-current-preset')?.addEventListener('click', () => openEnginePresetEditor(null));
+  $('btn-modal-save-current-preset')?.addEventListener('click', () => openEnginePresetEditor(null));
+  $('btn-manage-presets')?.addEventListener('click', openEnginePresetsModal);
+  $('preset-editor-bind-extra')?.addEventListener('change', updatePresetEditorSummary);
+  $('btn-save-engine-preset')?.addEventListener('click', async () => {
+    const name = ($('preset-editor-name')?.value || '').trim();
+    if (!name) {
+      showToast('请填写方案名称');
+      return;
+    }
+    if (!state.editingPresetDraft) return;
+    const { engine, baseConfig } = state.editingPresetDraft;
+    const bindExtra = Boolean($('preset-editor-bind-extra')?.checked);
+    const now = Date.now();
+    if (state.editingPresetId) {
+      const idx = state.enginePresets.findIndex((p) => p.id === state.editingPresetId);
+      if (idx >= 0) {
+        const nextCfg = { ...baseConfig, bindExtra };
+        if (bindExtra && !baseConfig.bindExtra) {
+          const curSnap = captureCurrentEngineConfig(engine, { bindExtra: true });
+          if (engine === 'comfy') nextCfg.selectedLoras = curSnap.selectedLoras;
+          else {
+            nextCfg.activeRecipeId = curSnap.activeRecipeId;
+            nextCfg.activeRecipeName = curSnap.activeRecipeName;
+          }
+        } else if (!bindExtra) {
+          delete nextCfg.selectedLoras;
+          delete nextCfg.activeRecipeId;
+          delete nextCfg.activeRecipeName;
+        }
+        state.enginePresets[idx] = {
+          ...state.enginePresets[idx],
+          name,
+          config: nextCfg,
+          updatedAt: now,
+        };
+      }
+      await persistEnginePresets();
+      $('modal-engine-preset-editor').style.display = 'none';
+      renderEnginePresetStrip();
+      if ($('modal-engine-presets')?.style.display === 'flex') renderEnginePresetsModal();
+      showToast(`已更新方案「${name}」`);
+    } else {
+      const newPreset = {
+        id: `ep_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        engine,
+        name,
+        config: captureCurrentEngineConfig(engine, { bindExtra }),
+        createdAt: now,
+        updatedAt: now,
+      };
+      state.enginePresets.unshift(newPreset);
+      await persistEnginePresets();
+      $('modal-engine-preset-editor').style.display = 'none';
+      renderEnginePresetStrip();
+      if ($('modal-engine-presets')?.style.display === 'flex') renderEnginePresetsModal();
+      showToast(`已保存常用方案「${name}」`);
+    }
+  });
+  $('btn-delete-engine-preset')?.addEventListener('click', async () => {
+    const id = state.editingPresetId;
+    if (!id) return;
+    state.enginePresets = state.enginePresets.filter((p) => p.id !== id);
+    await persistEnginePresets();
+    $('modal-engine-preset-editor').style.display = 'none';
+    renderEnginePresetStrip();
+    if ($('modal-engine-presets')?.style.display === 'flex') renderEnginePresetsModal();
+    showToast('已删除该常用方案');
+  });
 
-  $('studio-comfy-workflow').addEventListener('change', (e) => { state.settings.comfy.workflowId = e.target.value; updateDeleteWorkflowBtn(); persistComfySettings(); });
+  $('btn-save-current-size')?.addEventListener('click', async () => {
+    const { width, height } = syncCanvasSizeFromInputs({ persist: true });
+    await addCanvasSizePreset({ width, height });
+  });
+  $('btn-manage-size-presets')?.addEventListener('click', openCanvasSizePresetsModal);
+  $('btn-add-size-preset')?.addEventListener('click', async () => {
+    const name = ($('size-preset-name-input')?.value || '').trim();
+    const w = $('size-preset-w-input')?.value;
+    const h = $('size-preset-h-input')?.value;
+    await addCanvasSizePreset({ name, width: w, height: h });
+    if ($('size-preset-name-input')) $('size-preset-name-input').value = '';
+  });
+
+  $('studio-nai-steps')?.addEventListener('change', (e) => { state.settings.nai.steps = Math.min(50, Math.max(1, Number(e.target.value) || 28)); e.target.value = state.settings.nai.steps; persistNaiSettings(); renderEnginePresetStrip(); });
+  $('studio-nai-scale')?.addEventListener('change', (e) => { state.settings.nai.scale = Math.min(15, Math.max(1, Number(e.target.value) || 5.5)); e.target.value = state.settings.nai.scale; persistNaiSettings(); renderEnginePresetStrip(); });
+  $('studio-nai-sampler')?.addEventListener('change', (e) => { state.settings.nai.sampler = e.target.value; persistNaiSettings(); renderEnginePresetStrip(); });
+  $('studio-nai-uc')?.addEventListener('change', (e) => { state.settings.nai.ucPreset = e.target.value; persistNaiSettings(); renderEnginePresetStrip(); });
+  $('studio-nai-quality')?.addEventListener('change', (e) => { state.settings.nai.qualityToggle = e.target.checked; persistNaiSettings(); renderEnginePresetStrip(); });
+
+  $('studio-comfy-workflow').addEventListener('change', (e) => { state.settings.comfy.workflowId = e.target.value; updateDeleteWorkflowBtn(); persistComfySettings(); renderEnginePresetStrip(); });
   $('btn-delete-comfy-wf').addEventListener('click', async () => {
     const id = $('studio-comfy-workflow').value;
     if (!id || id === 'builtin_sdxl') return;
@@ -3873,13 +4793,14 @@ function bindEvents() {
     state.settings.comfy.workflowId = 'builtin_sdxl';
     await persistComfySettings();
     renderWorkflowSelect();
+    renderEnginePresetStrip();
     showToast('已删除该自定义工作流');
   });
-  $('studio-comfy-model').addEventListener('change', (e) => { const { type, name } = decodeComfyModelValue(e.target.value); state.settings.comfy.checkpoint = name; state.settings.comfy.baseModelType = type; persistComfySettings(); });
-  $('studio-comfy-sampler').addEventListener('change', (e) => { state.settings.comfy.sampler = e.target.value; persistComfySettings(); });
-  $('studio-comfy-scheduler').addEventListener('change', (e) => { state.settings.comfy.scheduler = e.target.value; persistComfySettings(); });
-  $('studio-comfy-steps').addEventListener('change', (e) => { state.settings.comfy.steps = Math.min(80, Math.max(1, Number(e.target.value) || 26)); persistComfySettings(); });
-  $('studio-comfy-cfg').addEventListener('change', (e) => { state.settings.comfy.cfg = Math.min(20, Math.max(1, Number(e.target.value) || 6.5)); persistComfySettings(); });
+  $('studio-comfy-model').addEventListener('change', (e) => { const { type, name } = decodeComfyModelValue(e.target.value); state.settings.comfy.checkpoint = name; state.settings.comfy.baseModelType = type; persistComfySettings(); renderEnginePresetStrip(); });
+  $('studio-comfy-sampler').addEventListener('change', (e) => { state.settings.comfy.sampler = e.target.value; persistComfySettings(); renderEnginePresetStrip(); });
+  $('studio-comfy-scheduler').addEventListener('change', (e) => { state.settings.comfy.scheduler = e.target.value; persistComfySettings(); renderEnginePresetStrip(); });
+  $('studio-comfy-steps').addEventListener('change', (e) => { state.settings.comfy.steps = Math.min(80, Math.max(1, Number(e.target.value) || 26)); persistComfySettings(); renderEnginePresetStrip(); });
+  $('studio-comfy-cfg').addEventListener('change', (e) => { state.settings.comfy.cfg = Math.min(20, Math.max(1, Number(e.target.value) || 6.5)); persistComfySettings(); renderEnginePresetStrip(); });
   $('btn-open-lora-picker').addEventListener('click', openLoraPicker);
   $('btn-refresh-loras').addEventListener('click', () => {
     clearComfyPreviewCache({ onlyFailed: true });
@@ -5168,6 +6089,9 @@ async function init() {
   const savedUpdater = await db.getSetting('updater', null);
   const savedSkills = await db.getSetting('prompt_skills', []);
   const savedDefVisionSkill = await db.getSetting('default_vision_skill_id', '');
+  const savedNaiRecipes = await db.getSetting('nai_recipes', []);
+  const savedEnginePresets = await db.getSetting('engine_presets', []);
+  const savedCanvasSizePresets = await db.getSetting('canvas_size_presets', []);
   const savedPinBoards = await db.getSetting('pinterest_boards', []);
   const savedShareAutoGen = await db.getSetting('share_auto_generate', false);
   const savedBridge = await db.getSetting('echo_bridge', null);
@@ -5180,6 +6104,12 @@ async function init() {
   if (savedUpdater) state.settings.updater = { ...state.settings.updater, ...savedUpdater };
   state.promptSkills = Array.isArray(savedSkills) ? savedSkills : [];
   state.defaultVisionSkillId = savedDefVisionSkill || '';
+  state.naiRecipes = Array.isArray(savedNaiRecipes) ? savedNaiRecipes : [];
+  if (state.settings.nai.activeRecipeId && !state.naiRecipes.some((r) => r.id === state.settings.nai.activeRecipeId)) {
+    state.settings.nai.activeRecipeId = '';
+  }
+  state.enginePresets = Array.isArray(savedEnginePresets) ? savedEnginePresets : [];
+  state.canvasSizePresets = Array.isArray(savedCanvasSizePresets) ? savedCanvasSizePresets : [];
   state.pinterestBoards = Array.isArray(savedPinBoards) ? savedPinBoards : [];
   state.shareAutoGenerate = Boolean(savedShareAutoGen);
   if (savedBridge && typeof savedBridge === 'object') state.echoBridge = { url: savedBridge.url || '', autoGenerate: savedBridge.autoGenerate !== false };
