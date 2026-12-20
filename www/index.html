@@ -185,6 +185,7 @@
               <select id="studio-comfy-model" class="input sm-in" style="margin-top:6px;">
                 <option value="">点「同步电脑」自动拉取底模</option>
               </select>
+              <div class="comfy-multi-model-note" id="studio-comfy-multi-model-note" style="display:none;"></div>
             </div>
 
             <div class="ins-section">
@@ -231,6 +232,7 @@
                 <span class="ins-label">LoRA 与配方</span>
                 <span class="comfy-lora-count" id="studio-lora-count">0 个已启用</span>
               </div>
+              <div class="comfy-stage-tabs comfy-lora-stage-tabs no-bar" id="studio-lora-stage-tabs" style="display:none;"></div>
               <div class="comfy-action-pair">
                 <button class="btn-soft sm full" id="btn-open-lora-picker">+ 挑 LoRA</button>
                 <button class="btn-primary sm full" id="btn-open-recipe-picker">拉取配方</button>
@@ -311,11 +313,15 @@
                   </label>
                   <div class="comfy-preserve-hint" id="studio-comfy-preserve-hint" style="display:none;">已锁定：仅替换提示词、画幅、底模、LoRA 与随机种子</div>
                 </div>
+                <div class="comfy-stage-bar" id="studio-comfy-stage-bar" style="display:none;">
+                  <div class="comfy-stage-tabs no-bar" id="studio-comfy-stage-tabs"></div>
+                  <button type="button" class="comfy-stage-reset" id="btn-comfy-reset-stages" title="恢复工作流原始参数">恢复原值</button>
+                </div>
+                <div class="field-group comfy-stage-model-row" id="studio-comfy-stage-model-row" style="display:none;">
+                  <label class="field-label" id="studio-comfy-stage-model-label">本阶段底模</label>
+                  <select id="studio-comfy-stage-model" class="input sm-in"></select>
+                </div>
                 <div id="studio-comfy-param-fields" class="comfy-param-fields">
-                  <div class="comfy-stage-bar" id="studio-comfy-stage-bar" style="display:none;">
-                    <div class="comfy-stage-tabs no-bar" id="studio-comfy-stage-tabs"></div>
-                    <button type="button" class="comfy-stage-reset" id="btn-comfy-reset-stages" title="恢复工作流原始参数">恢复原值</button>
-                  </div>
                   <div class="two-col">
                     <div class="field-group">
                       <label class="field-label">采样步数</label>
@@ -607,13 +613,39 @@
 
       <!-- TAB 4: 本地画册 -->
       <section class="tab-panel" id="tab-gallery">
-        <div class="section-header">
-          <div>
+        <div class="section-header gallery-header">
+          <div id="gallery-normal-head">
             <h2 class="section-title">本地画册</h2>
             <p class="section-sub" id="gallery-count-sub">已收藏 0 张作品</p>
           </div>
+          <div class="gallery-header-actions" id="gallery-normal-actions">
+            <button type="button" class="btn-soft sm" id="btn-gallery-batch-toggle" style="display:none;">管理</button>
+          </div>
+          <div class="gallery-batch-head" id="gallery-batch-head" style="display:none;">
+            <div class="gallery-batch-status">
+              <span class="gallery-batch-count" id="gallery-batch-count">已选 0 张</span>
+            </div>
+            <div class="gallery-batch-head-btns">
+              <button type="button" class="btn-soft sm" id="btn-gallery-select-all">全选</button>
+              <button type="button" class="btn-soft sm" id="btn-gallery-batch-done">完成</button>
+            </div>
+          </div>
         </div>
         <div class="gallery-grid" id="gallery-grid"></div>
+        <div class="gallery-batch-bar" id="gallery-batch-bar" style="display:none;">
+          <div class="gallery-batch-bar-actions" id="gallery-batch-bar-actions">
+            <button type="button" class="btn-soft sm danger" id="btn-gallery-batch-delete" disabled>删除</button>
+            <button type="button" class="btn-soft sm" id="btn-gallery-batch-save" disabled>存到相册</button>
+            <button type="button" class="btn-primary sm" id="btn-gallery-batch-dc" disabled>分享到 DC</button>
+          </div>
+          <div class="gallery-batch-confirm" id="gallery-batch-confirm" style="display:none;">
+            <span class="gallery-batch-confirm-text" id="gallery-batch-confirm-text">确认删除选中的 0 张作品？</span>
+            <div class="gallery-batch-confirm-btns">
+              <button type="button" class="btn-soft sm" id="btn-gallery-batch-delete-cancel">取消</button>
+              <button type="button" class="btn-primary sm danger-fill" id="btn-gallery-batch-delete-ok">确认删除</button>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- TAB 5: 数据管理 -->
@@ -1113,12 +1145,19 @@
         <button class="icon-btn sm" data-close="modal-discord-share">✕</button>
       </div>
       <div class="modal-body dc-share-body">
-        <div class="dc-preview-row">
+        <div class="dc-preview-row" id="dc-single-preview">
           <img id="dc-share-thumb" alt="待分享图片" />
           <div class="dc-preview-info">
             <div class="dc-preview-title" id="dc-share-title">当前作品</div>
             <div class="dc-preview-meta" id="dc-share-meta"></div>
           </div>
+        </div>
+        <div class="dc-batch-preview" id="dc-batch-preview" style="display:none;">
+          <div class="dc-batch-meta-row">
+            <div class="dc-preview-title" id="dc-batch-title">共 0 张作品</div>
+            <div class="dc-preview-meta" id="dc-batch-sub"></div>
+          </div>
+          <div class="dc-batch-thumbs" id="dc-batch-thumbs"></div>
         </div>
 
         <div class="dc-format-section">
@@ -1133,7 +1172,7 @@
           </div>
         </div>
 
-        <div class="sf-toggle-row dc-toggle-row">
+        <div class="sf-toggle-row dc-toggle-row" id="dc-prompt-toggle-row">
           <div>
             <div class="sf-toggle-title">附带提示词</div>
             <div class="sf-toggle-sub">开启后以代码块形式随图片发送</div>

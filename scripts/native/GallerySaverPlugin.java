@@ -14,17 +14,21 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Base64;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import org.json.JSONObject;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
 
 @CapacitorPlugin(name = "GallerySaver")
 public class GallerySaverPlugin extends Plugin {
@@ -271,6 +275,107 @@ public class GallerySaverPlugin extends Plugin {
             call.resolve(ret);
         } catch (Exception e) {
             call.reject("系统分享调用失败: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void shareImages(PluginCall call) {
+        JSArray items = call.getArray("items");
+        String text = call.getString("text", "");
+
+        if (items == null || items.length() == 0) {
+            call.reject("缺少待分享的图片数据");
+            return;
+        }
+
+        try {
+            File cacheDir = new File(getContext().getCacheDir(), "share");
+            if (!cacheDir.exists()) {
+                cacheDir.mkdirs();
+            }
+
+            ArrayList<Uri> uris = new ArrayList<>();
+            String commonMime = null;
+            long batchStamp = System.currentTimeMillis();
+
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) continue;
+                String base64Data = item.optString("base64", "");
+                if (base64Data.isEmpty()) continue;
+
+                String mimeType = item.optString("mimeType", "image/png");
+                String rawName = item.optString("fileName", "huisheng_" + batchStamp + "_" + (i + 1) + ".png");
+                String safeName = rawName.replaceAll("[^a-zA-Z0-9._-]", "_");
+                if (safeName.isEmpty()) {
+                    safeName = "huisheng_" + batchStamp + "_" + (i + 1) + ".png";
+                }
+                String uniqueName = batchStamp + "_" + i + "_" + safeName;
+
+                int commaIdx = base64Data.indexOf(',');
+                String pureBase64 = commaIdx >= 0 ? base64Data.substring(commaIdx + 1) : base64Data;
+                byte[] imageBytes = Base64.decode(pureBase64, Base64.DEFAULT);
+
+                File outFile = new File(cacheDir, uniqueName);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(imageBytes);
+                }
+
+                Uri contentUri = FileProvider.getUriForFile(
+                    getContext(),
+                    getContext().getPackageName() + ".fileprovider",
+                    outFile
+                );
+                uris.add(contentUri);
+
+                if (commonMime == null) {
+                    commonMime = mimeType;
+                } else if (!commonMime.equals(mimeType)) {
+                    commonMime = "image/*";
+                }
+            }
+
+            if (uris.isEmpty()) {
+                call.reject("没有有效的图片可分享");
+                return;
+            }
+
+            if (commonMime == null || commonMime.isEmpty()) {
+                commonMime = "image/*";
+            }
+
+            Intent intent;
+            if (uris.size() == 1) {
+                intent = new Intent(Intent.ACTION_SEND);
+                intent.setType(commonMime);
+                intent.putExtra(Intent.EXTRA_STREAM, uris.get(0));
+            } else {
+                intent = new Intent(Intent.ACTION_SEND_MULTIPLE);
+                intent.setType(commonMime);
+                intent.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+            }
+
+            ClipData clipData = ClipData.newUri(getContext().getContentResolver(), "images", uris.get(0));
+            for (int i = 1; i < uris.size(); i++) {
+                clipData.addItem(new ClipData.Item(uris.get(i)));
+            }
+            intent.setClipData(clipData);
+
+            if (text != null && !text.isEmpty()) {
+                intent.putExtra(Intent.EXTRA_TEXT, text);
+            }
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+            Intent chooser = Intent.createChooser(intent, "分享图片到 Discord");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(chooser);
+
+            JSObject ret = new JSObject();
+            ret.put("shared", true);
+            ret.put("count", uris.size());
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("批量系统分享调用失败: " + e.getMessage());
         }
     }
 }

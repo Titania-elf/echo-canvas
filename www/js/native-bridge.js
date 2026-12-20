@@ -452,6 +452,57 @@ export function formatDiscordPromptBlock(promptText) {
 }
 
 /**
+ * 通过 Discord Webhook 一键直发单张或多张图片（每条消息最多 10 张，超出自动分批；批量时不附带提示词）
+ */
+export async function shareImagesToDiscordWebhook({
+  webhookUrl,
+  items = [],
+  promptText = '',
+  includePrompt = false,
+  onBatchProgress = null,
+}) {
+  const url = String(webhookUrl || '').trim();
+  if (!/^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/webhooks\//i.test(url)) {
+    throw new Error('请输入有效的 Discord Webhook 链接');
+  }
+  const validItems = (Array.isArray(items) ? items : []).filter((it) => it && it.dataUrl);
+  if (!validItems.length) {
+    throw new Error('当前没有可分享的图片');
+  }
+
+  const BATCH_SIZE = 10;
+  const totalBatches = Math.ceil(validItems.length / BATCH_SIZE);
+  const allowPrompt = validItems.length === 1 && includePrompt;
+
+  for (let b = 0; b < totalBatches; b++) {
+    const batch = validItems.slice(b * BATCH_SIZE, (b + 1) * BATCH_SIZE);
+    if (typeof onBatchProgress === 'function') {
+      onBatchProgress(b + 1, totalBatches, batch.length);
+    }
+    const form = new FormData();
+    batch.forEach((item, idx) => {
+      const mimeMatch = String(item.dataUrl || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+      const mimeType = mimeMatch ? mimeMatch[1] : 'image/png';
+      const bytes = base64ToUint8(item.dataUrl);
+      const blob = new Blob([bytes], { type: mimeType });
+      const fileName = item.fileName || `huisheng_${Date.now()}_${b * BATCH_SIZE + idx + 1}.png`;
+      form.append(`files[${idx}]`, blob, fileName);
+    });
+    const content = allowPrompt ? formatDiscordPromptBlock(promptText) : '';
+    form.append('payload_json', JSON.stringify(content ? { content } : {}));
+
+    const res = await fetch(url, { method: 'POST', body: form });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const batchNote = totalBatches > 1 ? `（第 ${b + 1}/${totalBatches} 批）` : '';
+      throw new Error(`发送到 Discord 失败${batchNote} (${res.status})：${errText.slice(0, 180) || '请检查 Webhook 链接与网络'}`);
+    }
+  }
+
+  return { sent: true, count: validItems.length, batches: totalBatches };
+}
+
+/**
  * 通过 Discord Webhook 一键直发图片（可选附带普通代码块提示词）
  */
 export async function shareImageToDiscordWebhook({
@@ -461,26 +512,61 @@ export async function shareImageToDiscordWebhook({
   promptText = '',
   includePrompt = false,
 }) {
-  const url = String(webhookUrl || '').trim();
-  if (!/^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/webhooks\//i.test(url)) {
-    throw new Error('请输入有效的 Discord Webhook 链接');
-  }
-  const mimeMatch = String(dataUrl || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
-  const mimeType = mimeMatch ? mimeMatch[1] : 'image/png';
-  const bytes = base64ToUint8(dataUrl);
-  const blob = new Blob([bytes], { type: mimeType });
+  return await shareImagesToDiscordWebhook({
+    webhookUrl,
+    items: [{ dataUrl, fileName }],
+    promptText,
+    includePrompt,
+  });
+}
 
-  const form = new FormData();
-  form.append('files[0]', blob, fileName);
-  const content = includePrompt ? formatDiscordPromptBlock(promptText) : '';
-  form.append('payload_json', JSON.stringify(content ? { content } : {}));
-
-  const res = await fetch(url, { method: 'POST', body: form });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`发送到 Discord 失败 (${res.status})：${errText.slice(0, 180) || '请检查 Webhook 链接与网络'}`);
+/**
+ * 通过手机系统分享面板或浏览器原生分享发送单张或多张图片
+ */
+export async function shareImagesViaSystem({
+  items = [],
+  text = '',
+}) {
+  const validItems = (Array.isArray(items) ? items : []).filter((it) => it && it.dataUrl);
+  if (!validItems.length) {
+    throw new Error('当前没有可分享的图片');
   }
-  return { sent: true };
+  if (validItems.length === 1) {
+    return await shareImageViaSystem({
+      dataUrl: validItems[0].dataUrl,
+      fileName: validItems[0].fileName,
+      text,
+    });
+  }
+
+  const saver = getGallerySaver();
+  const prepared = validItems.map((item, idx) => {
+    const mimeMatch = String(item.dataUrl || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+    const mimeType = mimeMatch ? mimeMatch[1] : 'image/png';
+    return {
+      base64: item.dataUrl,
+      fileName: item.fileName || `huisheng_${Date.now()}_${idx + 1}.png`,
+      mimeType,
+    };
+  });
+
+  if (saver && typeof saver.shareImages === 'function') {
+    return await saver.shareImages({
+      items: prepared,
+      text: '',
+    });
+  }
+
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    const files = prepared.map((item) => new File([base64ToUint8(item.base64)], item.fileName, { type: item.mimeType }));
+    const shareData = { files };
+    if (!navigator.canShare || navigator.canShare(shareData)) {
+      await navigator.share(shareData);
+      return { shared: true, count: files.length };
+    }
+  }
+
+  throw new Error('当前环境暂不支持系统批量分享多图，请使用 Discord Webhook 一键直发，或更新安卓 APP 后使用。');
 }
 
 /**

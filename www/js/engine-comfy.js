@@ -932,6 +932,170 @@ function findUpstreamUpscaleNode(workflow, startNodeId, claimedIds) {
   return null;
 }
 
+function findUpstreamModelLoader(workflow, startNodeId) {
+  const queue = [{ id: startNodeId, hops: 0 }];
+  const seen = new Set([startNodeId]);
+  while (queue.length) {
+    const { id, hops } = queue.shift();
+    if (hops > 12) continue;
+    const node = workflow[id];
+    if (!node || !node.inputs) continue;
+    if (hops > 0) {
+      const ct = String(node.class_type || '');
+      if (/UNET\s*Loader|DiffusionModelLoader|Anima.*Loader|LoadDiffusionModel/i.test(ct)) {
+        if ('unet_name' in node.inputs && typeof node.inputs.unet_name === 'string') {
+          return { nodeId: id, key: 'unet_name', value: node.inputs.unet_name, modelType: 'diffusion' };
+        }
+        if ('model_name' in node.inputs && typeof node.inputs.model_name === 'string') {
+          return { nodeId: id, key: 'model_name', value: node.inputs.model_name, modelType: 'diffusion' };
+        }
+      } else if (/Checkpoint\s*Loader/i.test(ct)) {
+        if ('ckpt_name' in node.inputs && typeof node.inputs.ckpt_name === 'string') {
+          return { nodeId: id, key: 'ckpt_name', value: node.inputs.ckpt_name, modelType: 'checkpoint' };
+        }
+      }
+    }
+    for (const k of ['model', 'MODEL', 'guider', 'basic_guider', 'pipe', 'basic_pipe']) {
+      const pid = getLinkedNodeId(node.inputs[k]);
+      if (pid && !seen.has(pid) && workflow[pid]) {
+        seen.add(pid);
+        queue.push({ id: pid, hops: hops + 1 });
+      }
+    }
+  }
+  return null;
+}
+
+function findUpstreamLoraLoader(workflow, startNodeId) {
+  const queue = [{ id: startNodeId, hops: 0 }];
+  const seen = new Set([startNodeId]);
+  while (queue.length) {
+    const { id, hops } = queue.shift();
+    if (hops > 12) continue;
+    const node = workflow[id];
+    if (!node || !node.inputs) continue;
+    if (hops > 0) {
+      const ct = String(node.class_type || '');
+      if (/LoraManager/i.test(ct) && /Lora/i.test(ct)) {
+        return { nodeId: id, title: String(node._meta?.title || ct) };
+      }
+    }
+    for (const k of ['model', 'MODEL', 'guider', 'basic_guider', 'pipe', 'basic_pipe']) {
+      const pid = getLinkedNodeId(node.inputs[k]);
+      if (pid && !seen.has(pid) && workflow[pid]) {
+        seen.add(pid);
+        queue.push({ id: pid, hops: hops + 1 });
+      }
+    }
+  }
+  return null;
+}
+
+function resolvePromptTextTarget(workflow, startNodeId) {
+  if (!startNodeId || !workflow[startNodeId]?.inputs) return null;
+  const startNode = workflow[startNodeId];
+  if (typeof startNode.inputs.text === 'string') {
+    return { nodeId: startNodeId, key: 'text' };
+  }
+  const firstLink = getLinkedNodeId(startNode.inputs.text);
+  if (!firstLink) return null;
+
+  const queue = [{ id: firstLink, hops: 1 }];
+  const seen = new Set([startNodeId, firstLink]);
+  while (queue.length) {
+    const { id, hops } = queue.shift();
+    if (hops > 6) continue;
+    const node = workflow[id];
+    if (!node || !node.inputs) continue;
+    const ct = String(node.class_type || '');
+    if (/LoraManager/i.test(ct)) continue;
+
+    if (/PrimitiveString|StringLiteral|CR Text|Text Multiline/i.test(ct)) {
+      for (const k of ['value', 'text', 'string']) {
+        if (typeof node.inputs[k] === 'string') return { nodeId: id, key: k };
+      }
+    }
+    if (/StringConcatenate|JoinStrings|Concatenate/i.test(ct)) {
+      const aId = getLinkedNodeId(node.inputs.string_a);
+      const bId = getLinkedNodeId(node.inputs.string_b);
+      const aIsLora = aId && /LoraManager/i.test(String(workflow[aId]?.class_type || ''));
+      if (!aIsLora) {
+        if (typeof node.inputs.string_a === 'string') return { nodeId: id, key: 'string_a' };
+        if (aId && !seen.has(aId) && workflow[aId]) { seen.add(aId); queue.push({ id: aId, hops: hops + 1 }); continue; }
+      }
+      if (typeof node.inputs.string_b === 'string') return { nodeId: id, key: 'string_b' };
+      if (bId && !seen.has(bId) && workflow[bId]) { seen.add(bId); queue.push({ id: bId, hops: hops + 1 }); continue; }
+    }
+    for (const k of ['value', 'text', 'string', 'string_a', 'input']) {
+      if (typeof node.inputs[k] === 'string') return { nodeId: id, key: k };
+      const pid = getLinkedNodeId(node.inputs[k]);
+      if (pid && !seen.has(pid) && workflow[pid]) {
+        seen.add(pid);
+        queue.push({ id: pid, hops: hops + 1 });
+      }
+    }
+  }
+  return null;
+}
+
+function applyLorasToLmNode(target, lorasList = []) {
+  if (!target?.inputs) return;
+  const activeLoras = (lorasList || []).filter((l) => l && l.enabled !== false);
+  const loraSyntax = formatLoraManagerSyntax(activeLoras);
+  if ('text' in target.inputs) target.inputs.text = loraSyntax;
+  if ('lora_syntax' in target.inputs) target.inputs.lora_syntax = loraSyntax;
+  if ('loras' in target.inputs) {
+    const entries = activeLoras.map((l) => ({
+      name: stripExt(l.fileName || l.rawFileName || l.name),
+      strength: Number(l.strength ?? 0.8),
+      clipStrength: Number(l.clipStrength ?? l.strength ?? 0.8),
+      active: true,
+      expanded: false,
+    }));
+    if (target.inputs.loras && typeof target.inputs.loras === 'object' && '__value__' in target.inputs.loras) {
+      target.inputs.loras.__value__ = entries;
+    } else {
+      target.inputs.loras = { __value__: entries };
+    }
+  }
+}
+
+function pickFinalComfyOutputImage(promptGraph, outputs) {
+  if (!outputs || typeof outputs !== 'object') return null;
+  const depthMap = computeWorkflowDepthMap(promptGraph || {});
+  const candidates = [];
+  for (const [nodeId, nodeOut] of Object.entries(outputs)) {
+    if (!Array.isArray(nodeOut?.images) || !nodeOut.images.length) continue;
+    const ct = String(promptGraph?.[nodeId]?.class_type || '');
+    const depth = depthMap.get(String(nodeId)) ?? 0;
+    const isCompare = /ImageCompare|Image Comparer/i.test(ct);
+    const isSave = /SaveImage|Save Image/i.test(ct);
+    for (let idx = 0; idx < nodeOut.images.length; idx += 1) {
+      const img = nodeOut.images[idx];
+      if (!img?.filename) continue;
+      candidates.push({
+        img,
+        nodeId: String(nodeId),
+        depth,
+        idx,
+        isOutput: img.type === 'output',
+        isSave,
+        isCompare,
+      });
+    }
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => {
+    if (a.isOutput !== b.isOutput) return a.isOutput ? -1 : 1;
+    if (a.isSave !== b.isSave) return a.isSave ? -1 : 1;
+    if (a.isCompare !== b.isCompare) return a.isCompare ? 1 : -1;
+    if (a.depth !== b.depth) return b.depth - a.depth;
+    if (a.isCompare && b.isCompare) return b.idx - a.idx;
+    return (Number(b.nodeId) || 0) - (Number(a.nodeId) || 0);
+  });
+  return candidates[0].img;
+}
+
 const GENERIC_SAMPLER_TITLES = new Set([
   'ksampler', 'ksampler (advanced)', 'ksampleradvanced', 'ksampler (efficient)',
   'samplercustom', 'samplercustomadvanced', 'clownsharksampler',
@@ -1009,6 +1173,8 @@ export function inspectComfyWorkflowStages(jsonText) {
 
     const upscale = findUpstreamUpscaleNode(workflow, nodeId, claimedUpscalers);
     if (upscale) claimedUpscalers.add(upscale.nodeId);
+    const modelLoader = findUpstreamModelLoader(workflow, nodeId);
+    const loraLoader = findUpstreamLoraLoader(workflow, nodeId);
 
     const rawTitle = String(node._meta?.title || '').trim();
     const isGenericTitle = !rawTitle || GENERIC_SAMPLER_TITLES.has(rawTitle.toLowerCase()) || rawTitle.toLowerCase() === ct.toLowerCase();
@@ -1044,6 +1210,11 @@ export function inspectComfyWorkflowStages(jsonText) {
       scaleBy: upscale ? upscale.value : null,
       scaleNodeId: upscale ? upscale.nodeId : null,
       scaleKey: upscale ? upscale.key : '',
+      modelNodeId: modelLoader ? modelLoader.nodeId : null,
+      modelKey: modelLoader ? modelLoader.key : '',
+      modelName: modelLoader ? modelLoader.value : '',
+      modelType: modelLoader ? modelLoader.modelType : 'diffusion',
+      loraNodeId: loraLoader ? loraLoader.nodeId : null,
     };
   });
 }
@@ -1070,7 +1241,20 @@ function injectCustomWorkflow(jsonText, params) {
     workflow = walk(workflow);
   }
   const nodes = Object.values(workflow).filter((n) => n && typeof n === 'object');
-  if (params.baseModel) {
+  const stageOverrides = (params.stageOverrides && typeof params.stageOverrides === 'object') ? params.stageOverrides : {};
+  const stages = inspectComfyWorkflowStages(JSON.stringify(workflow));
+  const distinctModelNodes = new Set(stages.map((s) => s.modelNodeId).filter(Boolean));
+  const distinctLoraNodes = new Set(stages.map((s) => s.loraNodeId).filter(Boolean));
+
+  // 底模注入：多模型工作流按阶段精准覆盖（默认沿用原模型）；单模型工作流兼容全局底模选择
+  if (distinctModelNodes.size > 1) {
+    for (const st of stages) {
+      const ov = stageOverrides[st.nodeId];
+      if (ov?.model && st.modelNodeId && st.modelKey && workflow[st.modelNodeId]?.inputs) {
+        workflow[st.modelNodeId].inputs[st.modelKey] = ov.model;
+      }
+    }
+  } else if (params.baseModel) {
     for (const node of nodes) {
       const ct = String(node.class_type || '');
       if (!node.inputs) continue;
@@ -1086,27 +1270,50 @@ function injectCustomWorkflow(jsonText, params) {
       }
     }
   }
-  const activeLoras = (params.selectedLoras || []).filter((l) => l && l.enabled !== false);
-  if (activeLoras.length > 0 || params.overrideWorkflowLoras) {
-    const lmNodes = nodes.filter((n) => /LoraManager/i.test(n.class_type || '') && /Lora/i.test(n.class_type || ''));
-    if (lmNodes.length > 0 && lmNodes[0].inputs) {
-      const target = lmNodes[0];
-      if ('text' in target.inputs) target.inputs.text = loraSyntax;
-      if ('lora_syntax' in target.inputs) target.inputs.lora_syntax = loraSyntax;
-      if ('loras' in target.inputs) {
-        const entries = activeLoras.map((l) => ({ name: stripExt(l.fileName || l.rawFileName || l.name), strength: Number(l.strength ?? 0.8), clipStrength: Number(l.clipStrength ?? l.strength ?? 0.8), active: true, expanded: false }));
-        if (target.inputs.loras && typeof target.inputs.loras === 'object' && '__value__' in target.inputs.loras) target.inputs.loras.__value__ = entries;
-        else target.inputs.loras = { __value__: entries };
+
+  // LoRA 注入：多 LoRA 加载器工作流按阶段独立注入，未单独配置的阶段保留工作流原 LoRA
+  if (distinctLoraNodes.size > 1) {
+    for (const st of stages) {
+      const ov = stageOverrides[st.nodeId];
+      if (!st.loraNodeId || !workflow[st.loraNodeId] || !ov || !Array.isArray(ov.loras)) continue;
+      const stageActive = ov.loras.filter((l) => l && l.enabled !== false);
+      if (stageActive.length > 0 || ov.lorasEdited) {
+        applyLorasToLmNode(workflow[st.loraNodeId], ov.loras);
+      }
+    }
+  } else {
+    const activeLoras = (params.selectedLoras || []).filter((l) => l && l.enabled !== false);
+    if (activeLoras.length > 0 || params.overrideWorkflowLoras) {
+      const lmNodes = nodes.filter((n) => /LoraManager/i.test(n.class_type || '') && /Lora/i.test(n.class_type || ''));
+      if (lmNodes.length > 0 && lmNodes[0].inputs) {
+        applyLorasToLmNode(lmNodes[0], params.selectedLoras || []);
       }
     }
   }
+
   if (!hasPlaceholder) {
-    // 1. 提示词、画幅与随机种子始终注入
+    // 1. 提示词、画幅与随机种子始终注入（正面词自动溯源共用文本框，保留 LoRA 触发词拼接链路）
+    const writtenPosTargets = new Set();
+    const writtenNegTargets = new Set();
     const injectPromptFromPair = (posVal, negVal) => {
       const posRef = getLinkedNodeId(posVal);
       const negRef = getLinkedNodeId(negVal);
-      if (posRef && workflow[posRef]?.inputs && 'text' in workflow[posRef].inputs) workflow[posRef].inputs.text = params.positive;
-      if (negRef && workflow[negRef]?.inputs && 'text' in workflow[negRef].inputs) workflow[negRef].inputs.text = params.negative;
+      if (posRef) {
+        const target = resolvePromptTextTarget(workflow, posRef);
+        const keyId = target ? `${target.nodeId}:${target.key}` : '';
+        if (target && !writtenPosTargets.has(keyId) && workflow[target.nodeId]?.inputs) {
+          workflow[target.nodeId].inputs[target.key] = params.positive;
+          writtenPosTargets.add(keyId);
+        }
+      }
+      if (negRef) {
+        const target = resolvePromptTextTarget(workflow, negRef);
+        const keyId = target ? `${target.nodeId}:${target.key}` : '';
+        if (target && !writtenNegTargets.has(keyId) && workflow[target.nodeId]?.inputs) {
+          workflow[target.nodeId].inputs[target.key] = params.negative;
+          writtenNegTargets.add(keyId);
+        }
+      }
     };
     for (const node of nodes) {
       const ct = String(node.class_type || '');
@@ -1128,8 +1335,6 @@ function injectCustomWorkflow(jsonText, params) {
 
     // 2. 若未开启「完全沿用工作流原参数」，按阶段精准写入采样参数
     if (!params.preserveWorkflowParams) {
-      const stages = inspectComfyWorkflowStages(JSON.stringify(workflow));
-      const stageOverrides = (params.stageOverrides && typeof params.stageOverrides === 'object') ? params.stageOverrides : {};
       const isMulti = stages.length > 1;
 
       if (stages.length > 0) {
@@ -1223,10 +1428,11 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
     const record = hist?.[promptId];
     if (record?.status?.status_str === 'error') throw new Error('ComfyUI 执行出错，请查看电脑端控制台日志');
     if (record?.outputs) {
-      for (const nodeOut of Object.values(record.outputs)) {
-        if (Array.isArray(nodeOut.images) && nodeOut.images.length > 0) { outputImageInfo = nodeOut.images[0]; break; }
+      const picked = pickFinalComfyOutputImage(promptGraph, record.outputs);
+      if (picked) {
+        outputImageInfo = picked;
+        break;
       }
-      if (outputImageInfo) break;
     }
   }
   if (!outputImageInfo) throw new Error('等待 ComfyUI 出图超时，请确认电脑端是否正在排队');

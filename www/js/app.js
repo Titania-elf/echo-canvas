@@ -1,5 +1,5 @@
 import { db, DEFAULT_SETTINGS } from './db.js';
-import { compressImageFile, compressImageDataUrl, convertImageForShare, saveImageToSystemGallery, isNativeAndroid, hasNativeHttp, shareImageToDiscordWebhook, shareImageViaSystem, formatDiscordPromptBlock, consumePendingShare, onIncomingShare, readClipboardText, smartHttpJson } from './native-bridge.js';
+import { compressImageFile, compressImageDataUrl, convertImageForShare, saveImageToSystemGallery, isNativeAndroid, hasNativeHttp, shareImageToDiscordWebhook, shareImagesToDiscordWebhook, shareImageViaSystem, shareImagesViaSystem, formatDiscordPromptBlock, consumePendingShare, onIncomingShare, readClipboardText, smartHttpJson } from './native-bridge.js';
 import {
   confirmBundleReady,
   getNativeUpdateState,
@@ -60,6 +60,10 @@ const state = {
   lastResult: null,
   viewingArtId: null,
   sharingArt: null,
+  sharingArts: [],
+  galleryBatchMode: false,
+  gallerySelectedIds: new Set(),
+  galleryBatchBusy: false,
   selectedDcWebhookId: '',
   promptSkills: [],
   defaultVisionSkillId: '',
@@ -241,6 +245,9 @@ function switchTab(tabName, { preserveSitePickMode = false } = {}) {
     state.siteWorkshopPickMode = false;
     renderSiteWorkshopPickBanner();
     if (state.siteItems.length) renderSiteResults();
+  }
+  if (tabName !== 'gallery' && state.galleryBatchMode) {
+    setGalleryBatchMode(false);
   }
   state.activeTab = tabName;
   document.querySelectorAll('.tab-panel').forEach((el) => {
@@ -992,29 +999,121 @@ function handleSiteExtractCleanTags() {
 }
 
 /* ==================== 画册渲染与查看 ==================== */
+function hideGalleryBatchDeleteConfirm() {
+  const actionsEl = $('gallery-batch-bar-actions');
+  const confirmEl = $('gallery-batch-confirm');
+  if (actionsEl) actionsEl.style.display = 'flex';
+  if (confirmEl) confirmEl.style.display = 'none';
+}
+
+function updateGalleryBatchUi() {
+  const hasItems = state.gallery.length > 0;
+  const inBatch = state.galleryBatchMode && hasItems;
+  const selectedCount = state.gallerySelectedIds.size;
+  const allSelected = hasItems && selectedCount >= state.gallery.length;
+
+  const toggleBtn = $('btn-gallery-batch-toggle');
+  if (toggleBtn) toggleBtn.style.display = hasItems && !inBatch ? '' : 'none';
+
+  const normalHead = $('gallery-normal-head');
+  const normalActions = $('gallery-normal-actions');
+  const batchHead = $('gallery-batch-head');
+  const batchBar = $('gallery-batch-bar');
+  const grid = $('gallery-grid');
+  const tabPanel = $('tab-gallery');
+
+  if (normalHead) normalHead.style.display = inBatch ? 'none' : '';
+  if (normalActions) normalActions.style.display = inBatch ? 'none' : '';
+  if (batchHead) batchHead.style.display = inBatch ? 'flex' : 'none';
+  if (batchBar) batchBar.style.display = inBatch ? 'block' : 'none';
+  if (grid) grid.classList.toggle('batch-mode', inBatch);
+  if (tabPanel) tabPanel.classList.toggle('has-batch-bar', inBatch);
+
+  const countEl = $('gallery-batch-count');
+  if (countEl) countEl.textContent = `已选 ${selectedCount} 张`;
+
+  const selectAllBtn = $('btn-gallery-select-all');
+  if (selectAllBtn) selectAllBtn.textContent = allSelected ? '取消全选' : '全选';
+
+  const disableActions = selectedCount === 0 || state.galleryBatchBusy;
+  const delBtn = $('btn-gallery-batch-delete');
+  const saveBtn = $('btn-gallery-batch-save');
+  const dcBtn = $('btn-gallery-batch-dc');
+  if (delBtn) delBtn.disabled = disableActions;
+  if (saveBtn) saveBtn.disabled = disableActions;
+  if (dcBtn) {
+    dcBtn.disabled = disableActions;
+    dcBtn.textContent = selectedCount > 0 ? `分享到 DC (${selectedCount})` : '分享到 DC';
+  }
+}
+
+function setGalleryBatchMode(enabled) {
+  const next = Boolean(enabled) && state.gallery.length > 0;
+  state.galleryBatchMode = next;
+  state.gallerySelectedIds.clear();
+  hideGalleryBatchDeleteConfirm();
+  renderGallery();
+}
+
+function toggleGalleryArtSelection(artId, cardEl) {
+  if (!artId || state.galleryBatchBusy) return;
+  if (state.gallerySelectedIds.has(artId)) {
+    state.gallerySelectedIds.delete(artId);
+  } else {
+    state.gallerySelectedIds.add(artId);
+  }
+  if (cardEl) {
+    cardEl.classList.toggle('selected', state.gallerySelectedIds.has(artId));
+  }
+  hideGalleryBatchDeleteConfirm();
+  updateGalleryBatchUi();
+}
+
 function renderGallery() {
   $('gallery-count-sub').textContent = `已收藏 ${state.gallery.length} 张作品`;
   const grid = $('gallery-grid');
+
+  const validIds = new Set(state.gallery.map((a) => a.id));
+  for (const id of Array.from(state.gallerySelectedIds)) {
+    if (!validIds.has(id)) state.gallerySelectedIds.delete(id);
+  }
+
   if (!state.gallery.length) {
+    state.galleryBatchMode = false;
+    state.gallerySelectedIds.clear();
+    hideGalleryBatchDeleteConfirm();
     grid.innerHTML = `<div class="empty-state">画册还是空的。<br/>去「创作」页绘制你的第一张作品吧，成图会自动保存在这里。</div>`;
+    updateGalleryBatchUi();
     return;
   }
 
   grid.innerHTML = state.gallery
-    .map(
-      (art) => `<div class="art-card" data-art-id="${art.id}">
+    .map((art) => {
+      const selected = state.galleryBatchMode && state.gallerySelectedIds.has(art.id);
+      return `<div class="art-card${selected ? ' selected' : ''}" data-art-id="${art.id}">
         <img src="${art.imageDataUrl}" alt="${escapeHtml(art.ocName || '作品')}" loading="lazy" />
+        <span class="art-select-badge" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+        </span>
         <div class="art-card-overlay">
           <span class="art-card-title">${escapeHtml(art.ocName || '自由创作')}</span>
           <span class="art-engine-tag">${art.engine === 'comfy' ? 'ComfyUI' : 'NAI'}</span>
         </div>
-      </div>`
-    )
+      </div>`;
+    })
     .join('');
 
   grid.querySelectorAll('.art-card').forEach((card) => {
-    card.addEventListener('click', () => openViewerModal(card.dataset.artId));
+    card.addEventListener('click', () => {
+      if (state.galleryBatchMode) {
+        toggleGalleryArtSelection(card.dataset.artId, card);
+      } else {
+        openViewerModal(card.dataset.artId);
+      }
+    });
   });
+
+  updateGalleryBatchUi();
 }
 
 function openViewerModal(artId) {
@@ -2295,17 +2394,55 @@ function renderDiscordShareChannels() {
   });
 }
 
-function openDiscordShareModal(art) {
-  if (!art || !art.imageDataUrl) {
+function openDiscordShareModal(artOrList) {
+  const list = (Array.isArray(artOrList) ? artOrList : [artOrList]).filter((a) => a && a.imageDataUrl);
+  if (!list.length) {
     showToast('当前没有可分享的图片');
     return;
   }
   const dc = ensureDiscordSettings();
-  state.sharingArt = art;
-  $('dc-share-thumb').src = art.imageDataUrl;
-  $('dc-share-title').textContent = art.ocName ? `${art.ocName} · 作品` : '当前生成作品';
-  $('dc-share-meta').textContent = `${art.width || ''}×${art.height || ''} · ${art.engine === 'comfy' ? 'ComfyUI' : 'NovelAI'}`;
-  $('dc-include-prompt').checked = dc.includePrompt !== false;
+  const isBatch = list.length > 1;
+  state.sharingArts = list;
+  state.sharingArt = list[0];
+
+  const singlePreview = $('dc-single-preview');
+  const batchPreview = $('dc-batch-preview');
+  const promptRow = $('dc-prompt-toggle-row');
+
+  if (!isBatch) {
+    const art = list[0];
+    if (singlePreview) singlePreview.style.display = 'flex';
+    if (batchPreview) batchPreview.style.display = 'none';
+    if (promptRow) promptRow.style.display = '';
+    $('dc-share-thumb').src = art.imageDataUrl;
+    $('dc-share-title').textContent = art.ocName ? `${art.ocName} · 作品` : '当前生成作品';
+    $('dc-share-meta').textContent = `${art.width || ''}×${art.height || ''} · ${art.engine === 'comfy' ? 'ComfyUI' : 'NovelAI'}`;
+    $('dc-include-prompt').checked = dc.includePrompt !== false;
+  } else {
+    if (singlePreview) singlePreview.style.display = 'none';
+    if (batchPreview) batchPreview.style.display = 'flex';
+    if (promptRow) promptRow.style.display = 'none';
+    $('dc-include-prompt').checked = false;
+
+    const totalBatches = Math.ceil(list.length / 10);
+    $('dc-batch-title').textContent = `共 ${list.length} 张作品`;
+    $('dc-batch-sub').textContent = totalBatches > 1
+      ? `超出单条上限，将按每条 10 张自动分 ${totalBatches} 批发送 · 批量分享不附带提示词`
+      : '将合并在一条消息中发出 · 批量分享不附带提示词';
+
+    const thumbsEl = $('dc-batch-thumbs');
+    if (thumbsEl) {
+      thumbsEl.innerHTML = list
+        .map((a, idx) => `<img src="${a.imageDataUrl}" alt="待分享图片 ${idx + 1}" />`)
+        .join('');
+    }
+  }
+
+  const webhookBtn = $('btn-dc-webhook-send');
+  const systemBtn = $('btn-dc-system-share');
+  if (webhookBtn) webhookBtn.textContent = isBatch ? `一键发送 ${list.length} 张到 DC` : '一键发送到 DC';
+  if (systemBtn) systemBtn.textContent = isBatch ? `系统分享 (${list.length}张)` : '系统分享';
+
   renderDiscordFormatSelector();
   renderDiscordShareChannels();
   $('modal-discord-share').style.display = 'flex';
@@ -3135,24 +3272,70 @@ function decodeComfyModelValue(val) {
   return { type: state.settings.comfy.baseModelType || 'diffusion', name: raw };
 }
 
-function populateComfyModelSelect(sel) {
+function populateComfyModelSelect(sel, opts = {}) {
   if (!sel) return;
   const c = state.settings.comfy;
   const diffs = Array.isArray(c.cachedDiffusionModels) ? c.cachedDiffusionModels : [];
   const ckpts = Array.isArray(c.cachedCheckpoints) ? c.cachedCheckpoints : [];
-  const curName = c.checkpoint || '';
-  const curVal = encodeComfyModelValue(c.baseModelType || 'diffusion', curName);
+  const curName = opts.curName !== undefined ? opts.curName : (c.checkpoint || '');
+  const curType = opts.curType || c.baseModelType || 'diffusion';
+  const curVal = curName ? encodeComfyModelValue(curType, curName) : '';
+  const defaultLabel = opts.defaultLabel || '不覆盖工作流自带底模';
   const parts = [];
   if (!diffs.length && !ckpts.length) {
-    parts.push(curName ? `<option value="${escapeHtml(curVal)}">${escapeHtml(curName)}</option>` : '<option value="">点「同步电脑」自动拉取 Anima / Krea2 / Moss 等底模</option>');
+    parts.push(`<option value="">${escapeHtml(opts.defaultLabel || '点「同步电脑」自动拉取 Anima / Krea2 / Moss 等底模')}</option>`);
+    if (curName) parts.push(`<option value="${escapeHtml(curVal)}">${escapeHtml(curName)}</option>`);
   } else {
-    parts.push('<option value="">不覆盖工作流自带底模</option>');
+    parts.push(`<option value="">${escapeHtml(defaultLabel)}</option>`);
     if (diffs.length) parts.push('<optgroup label="扩散模型 (Anima / Krea2 / Moss / UNET)">' + diffs.map((m) => `<option value="${escapeHtml(encodeComfyModelValue('diffusion', m))}">${escapeHtml(m)}</option>`).join('') + '</optgroup>');
     if (ckpts.length) parts.push('<optgroup label="传统底模 (Checkpoint)">' + ckpts.map((m) => `<option value="${escapeHtml(encodeComfyModelValue('checkpoint', m))}">${escapeHtml(m)}</option>`).join('') + '</optgroup>');
     if (curName && !diffs.includes(curName) && !ckpts.includes(curName)) parts.unshift(`<option value="${escapeHtml(curVal)}">当前：${escapeHtml(curName)}</option>`);
   }
   sel.innerHTML = parts.join('');
   sel.value = [...sel.options].some((o) => o.value === curVal) ? curVal : sel.options[0]?.value || '';
+}
+
+function getComfyWorkflowTopologyInfo() {
+  const wf = getActiveComfyWorkflow();
+  const stages = getActiveComfyWorkflowStages();
+  const distinctModels = new Set(stages.map((s) => s.modelNodeId).filter(Boolean));
+  const distinctLoras = new Set(stages.map((s) => s.loraNodeId).filter(Boolean));
+  if (state.activeComfyStageIdx >= stages.length) state.activeComfyStageIdx = 0;
+  const activeStage = stages[state.activeComfyStageIdx] || null;
+  return {
+    wf,
+    stages,
+    isMulti: stages.length > 1,
+    isMultiModel: distinctModels.size > 1,
+    isMultiLora: distinctLoras.size > 1,
+    activeStage,
+  };
+}
+
+function getActiveLoraList() {
+  const c = state.settings.comfy;
+  const topo = getComfyWorkflowTopologyInfo();
+  if (topo.isMultiLora && topo.wf && topo.activeStage) {
+    const ov = c.workflowStageOverrides?.[topo.wf.id]?.[topo.activeStage.nodeId];
+    return Array.isArray(ov?.loras) ? ov.loras : [];
+  }
+  return Array.isArray(c.selectedLoras) ? c.selectedLoras : [];
+}
+
+function setActiveLoraList(nextList) {
+  const c = state.settings.comfy;
+  const topo = getComfyWorkflowTopologyInfo();
+  if (topo.isMultiLora && topo.wf && topo.activeStage) {
+    if (!c.workflowStageOverrides || typeof c.workflowStageOverrides !== 'object') c.workflowStageOverrides = {};
+    if (!c.workflowStageOverrides[topo.wf.id]) c.workflowStageOverrides[topo.wf.id] = {};
+    c.workflowStageOverrides[topo.wf.id][topo.activeStage.nodeId] = {
+      ...(c.workflowStageOverrides[topo.wf.id][topo.activeStage.nodeId] || {}),
+      loras: nextList,
+      lorasEdited: nextList.length > 0,
+    };
+    return;
+  }
+  c.selectedLoras = nextList;
 }
 
 function populateComfySamplerSelects() {
@@ -3168,11 +3351,45 @@ function populateComfySamplerSelects() {
 function renderStudioLoraList() {
   const listEl = $('studio-lora-list');
   const countEl = $('studio-lora-count');
+  const stageTabsEl = $('studio-lora-stage-tabs');
   if (!listEl) return;
-  const loras = Array.isArray(state.settings.comfy.selectedLoras) ? state.settings.comfy.selectedLoras : [];
-  if (countEl) countEl.textContent = `${loras.filter((l) => l.enabled !== false).length} 个已启用`;
+  const topo = getComfyWorkflowTopologyInfo();
+  const c = state.settings.comfy;
+
+  if (stageTabsEl) {
+    if (topo.isMultiLora) {
+      stageTabsEl.style.display = 'flex';
+      stageTabsEl.innerHTML = topo.stages.map((st, idx) => {
+        if (!st.loraNodeId) return '';
+        const stLoras = c.workflowStageOverrides?.[topo.wf?.id]?.[st.nodeId]?.loras || [];
+        const cnt = stLoras.filter((l) => l && l.enabled !== false).length;
+        const badge = cnt > 0 ? ` (${cnt})` : '';
+        return `<button type="button" class="comfy-stage-tab ${idx === state.activeComfyStageIdx ? 'active' : ''}" data-lora-stage-idx="${idx}">${escapeHtml(st.label)}${escapeHtml(badge)}</button>`;
+      }).join('');
+      stageTabsEl.querySelectorAll('[data-lora-stage-idx]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.activeComfyStageIdx = Number(btn.dataset.loraStageIdx) || 0;
+          renderComfyStageControls();
+          renderStudioLoraList();
+        });
+      });
+    } else {
+      stageTabsEl.style.display = 'none';
+      stageTabsEl.innerHTML = '';
+    }
+  }
+
+  const loras = getActiveLoraList();
+  const activeCnt = loras.filter((l) => l.enabled !== false).length;
+  if (countEl) {
+    countEl.textContent = topo.isMultiLora && topo.activeStage
+      ? `${topo.activeStage.label} · ${activeCnt} 个已启用`
+      : `${activeCnt} 个已启用`;
+  }
   if (!loras.length) {
-    listEl.innerHTML = '<div class="hint-text">尚未添加 LoRA，可点上方挑选或直接从 LoRA Manager 导入整套配方</div>';
+    listEl.innerHTML = topo.isMultiLora && topo.activeStage
+      ? `<div class="hint-text">尚未为「${escapeHtml(topo.activeStage.label)}」单独指定 LoRA，留空将沿用工作流原有配置</div>`
+      : '<div class="hint-text">尚未添加 LoRA，可点上方挑选或直接从 LoRA Manager 导入整套配方</div>';
     return;
   }
   listEl.innerHTML = loras.map((l, idx) => {
@@ -3183,19 +3400,71 @@ function renderStudioLoraList() {
       <div class="lora-stack-top">
         <input type="checkbox" class="lora-enable-chk" ${enabled ? 'checked' : ''} />
         <div class="lora-stack-name" title="${escapeHtml(l.name || l.fileName)}">${escapeHtml(l.name || l.fileName)}</div>
-        <span class="lora-stack-val">${val.toFixed(2)}</span>
-        <button class="lora-stack-rm" title="移除">✕</button>
+        <div class="lora-weight-ctrl">
+          <button type="button" class="lora-weight-step" data-delta="-0.05" title="减少权重" aria-label="减少权重">−</button>
+          <input type="number" inputmode="decimal" class="lora-weight-input" min="-2" max="3" step="0.05" value="${val.toFixed(2)}" aria-label="LoRA 权重" />
+          <button type="button" class="lora-weight-step" data-delta="0.05" title="增加权重" aria-label="增加权重">+</button>
+        </div>
+        <button type="button" class="lora-stack-rm" title="移除">✕</button>
       </div>
-      <input type="range" class="lora-stack-slider" min="0" max="2" step="0.05" value="${val}" />
       ${triggers.length ? '<div class="lora-trigger-row">' + triggers.map((tw) => `<button class="lora-trigger-chip" data-tw="${escapeHtml(tw)}">+ ${escapeHtml(tw)}</button>`).join('') + '</div>' : ''}
     </div>`;
   }).join('');
   listEl.querySelectorAll('.lora-stack-item').forEach((row) => {
     const idx = Number(row.dataset.loraIdx);
-    row.querySelector('.lora-enable-chk')?.addEventListener('change', (e) => { state.settings.comfy.selectedLoras[idx].enabled = e.target.checked; persistComfySettings(); renderStudioLoraList(); });
-    row.querySelector('.lora-stack-slider')?.addEventListener('input', (e) => { const v = Number(e.target.value); state.settings.comfy.selectedLoras[idx].strength = v; state.settings.comfy.selectedLoras[idx].clipStrength = v; row.querySelector('.lora-stack-val').textContent = v.toFixed(2); });
-    row.querySelector('.lora-stack-slider')?.addEventListener('change', () => persistComfySettings());
-    row.querySelector('.lora-stack-rm')?.addEventListener('click', () => { state.settings.comfy.selectedLoras.splice(idx, 1); persistComfySettings(); renderStudioLoraList(); });
+    const weightInput = row.querySelector('.lora-weight-input');
+    const applyWeight = (rawVal, { formatInput = false, persist = false } = {}) => {
+      const parsed = Number(rawVal);
+      const nextList = [...getActiveLoraList()];
+      const cur = nextList[idx];
+      if (!cur) return;
+      if (!Number.isFinite(parsed)) {
+        if (formatInput && weightInput) weightInput.value = Number(cur.strength ?? 0.8).toFixed(2);
+        return;
+      }
+      const clamped = Math.round(Math.max(-2, Math.min(3, parsed)) * 100) / 100;
+      cur.strength = clamped;
+      cur.clipStrength = clamped;
+      setActiveLoraList(nextList);
+      if (formatInput && weightInput) weightInput.value = clamped.toFixed(2);
+      if (persist) persistComfySettings();
+    };
+    row.querySelector('.lora-enable-chk')?.addEventListener('change', (e) => {
+      const next = [...getActiveLoraList()];
+      if (next[idx]) next[idx].enabled = e.target.checked;
+      setActiveLoraList(next);
+      persistComfySettings();
+      renderStudioLoraList();
+    });
+    weightInput?.addEventListener('focus', () => {
+      weightInput.select();
+    });
+    weightInput?.addEventListener('input', (e) => {
+      const raw = String(e.target.value || '').trim();
+      if (raw === '' || raw === '-' || raw === '.' || raw === '-.') return;
+      applyWeight(raw, { formatInput: false, persist: false });
+    });
+    weightInput?.addEventListener('change', (e) => {
+      applyWeight(e.target.value, { formatInput: true, persist: true });
+    });
+    weightInput?.addEventListener('blur', (e) => {
+      applyWeight(e.target.value, { formatInput: true, persist: true });
+    });
+    row.querySelectorAll('.lora-weight-step').forEach((stepBtn) => {
+      stepBtn.addEventListener('click', () => {
+        const delta = Number(stepBtn.dataset.delta || 0);
+        const curList = getActiveLoraList();
+        const base = Number(curList[idx]?.strength ?? 0.8);
+        applyWeight(base + delta, { formatInput: true, persist: true });
+      });
+    });
+    row.querySelector('.lora-stack-rm')?.addEventListener('click', () => {
+      const next = [...getActiveLoraList()];
+      next.splice(idx, 1);
+      setActiveLoraList(next);
+      persistComfySettings();
+      renderStudioLoraList();
+    });
     row.querySelectorAll('.lora-trigger-chip').forEach((chip) => chip.addEventListener('click', () => {
       const tw = chip.dataset.tw || '';
       const extra = $('input-extra-tags');
@@ -3285,10 +3554,31 @@ function renderComfyStageControls() {
   if (preserveHint) preserveHint.style.display = preserve ? '' : 'none';
   if (fieldsWrap) fieldsWrap.classList.toggle('locked', preserve);
 
-  const wf = getActiveComfyWorkflow();
-  const stages = getActiveComfyWorkflowStages();
-  const isMulti = stages.length > 1;
-  if (state.activeComfyStageIdx >= stages.length) state.activeComfyStageIdx = 0;
+  const topo = getComfyWorkflowTopologyInfo();
+  const wf = topo.wf;
+  const stages = topo.stages;
+  const isMulti = topo.isMulti;
+
+  const globalModelSel = $('studio-comfy-model');
+  const multiModelNote = $('studio-comfy-multi-model-note');
+  if (globalModelSel && multiModelNote) {
+    if (topo.isMultiModel) {
+      globalModelSel.style.display = 'none';
+      multiModelNote.style.display = '';
+      const modelSummary = stages
+        .filter((s) => s.modelName)
+        .map((s) => {
+          const ovModel = c.workflowStageOverrides?.[wf?.id]?.[s.nodeId]?.model || s.modelName;
+          const shortName = String(ovModel).split(/[\\/]/).pop().replace(/\.[^.]+$/, '');
+          return `${s.label}：${shortName}`;
+        })
+        .join(' → ');
+      multiModelNote.textContent = `多模型工作流（分阶段独立配置）· ${modelSummary}`;
+    } else {
+      globalModelSel.style.display = '';
+      multiModelNote.style.display = 'none';
+    }
+  }
 
   const stageBar = $('studio-comfy-stage-bar');
   const tabsEl = $('studio-comfy-stage-tabs');
@@ -3308,6 +3598,7 @@ function renderComfyStageControls() {
         btn.addEventListener('click', () => {
           state.activeComfyStageIdx = Number(btn.dataset.comfyStageIdx) || 0;
           renderComfyStageControls();
+          renderStudioLoraList();
         });
       });
       if (resetBtn) resetBtn.style.display = hasAnyOverride ? '' : 'none';
@@ -3318,7 +3609,26 @@ function renderComfyStageControls() {
     }
   }
 
-  const activeStage = stages[state.activeComfyStageIdx] || null;
+  const activeStage = topo.activeStage;
+  const stageModelRow = $('studio-comfy-stage-model-row');
+  const stageModelSel = $('studio-comfy-stage-model');
+  const stageModelLabel = $('studio-comfy-stage-model-label');
+  if (stageModelRow && stageModelSel) {
+    if (topo.isMultiModel && activeStage?.modelNodeId) {
+      stageModelRow.style.display = '';
+      const ov = (wf && c.workflowStageOverrides?.[wf.id]?.[activeStage.nodeId]) || {};
+      const origShort = String(activeStage.modelName || '原模型').split(/[\\/]/).pop();
+      if (stageModelLabel) stageModelLabel.textContent = `${activeStage.label}底模`;
+      populateComfyModelSelect(stageModelSel, {
+        curName: ov.model || '',
+        curType: ov.modelType || activeStage.modelType || 'diffusion',
+        defaultLabel: `沿用工作流原底模（${origShort}）`,
+      });
+    } else {
+      stageModelRow.style.display = 'none';
+    }
+  }
+
   const eff = getEffectiveComfyStageParams(wf?.id, activeStage, isMulti);
 
   if ($('studio-comfy-steps')) $('studio-comfy-steps').value = eff.steps ?? 26;
@@ -3464,7 +3774,7 @@ function expandFolderAncestors(folderPath) {
 function updateLoraDoneButton() {
   const btn = $('btn-lora-done');
   if (!btn) return;
-  const count = (state.settings.comfy.selectedLoras || []).length;
+  const count = getActiveLoraList().length;
   btn.textContent = count > 0 ? `选好了（已选 ${count} 个）` : '选好了';
 }
 
@@ -4031,7 +4341,7 @@ function renderLoraPickerGrid() {
     if (moreWrap) moreWrap.style.display = 'none';
     return;
   }
-  const selectedKeys = new Set((state.settings.comfy.selectedLoras || []).map((l) => (l.fileName || l.name || '').toLowerCase()));
+  const selectedKeys = new Set(getActiveLoraList().map((l) => (l.fileName || l.name || '').toLowerCase()));
   grid.innerHTML = state.loraCatalog.map((item, idx) => {
     const isSel = selectedKeys.has((item.fileName || item.name || '').toLowerCase());
     const showFolder = Boolean(item.folder) && (!state.loraFolder || (state.loraRecursive && item.folder !== state.loraFolder));
@@ -4050,7 +4360,7 @@ function renderLoraPickerGrid() {
   grid.querySelectorAll('.lm-card').forEach((card) => card.addEventListener('click', () => {
     const item = state.loraCatalog[Number(card.dataset.idx)]; if (!item) return;
     const key = (item.fileName || item.name || '').toLowerCase();
-    const list = state.settings.comfy.selectedLoras || [];
+    const list = [...getActiveLoraList()];
     const existIdx = list.findIndex((l) => (l.fileName || l.name || '').toLowerCase() === key);
     let nowSelected = false;
     if (existIdx >= 0) {
@@ -4059,7 +4369,7 @@ function renderLoraPickerGrid() {
       list.push({ name: item.name, fileName: item.fileName, rawFileName: item.rawFileName, strength: item.strength || 0.8, clipStrength: item.strength || 0.8, enabled: true, triggerWords: item.triggerWords || [], previewUrl: item.previewUrl || '', baseModel: item.baseModel || '' });
       nowSelected = true;
     }
-    state.settings.comfy.selectedLoras = list;
+    setActiveLoraList(list);
     card.classList.toggle('selected', nowSelected);
     const thumb = card.querySelector('.lm-card-thumb');
     const existingCheck = thumb?.querySelector('.lm-card-check');
@@ -4317,7 +4627,7 @@ function renderRecipePickerGrid() {
 function applyRecipe(recipe, mode = 'loras') {
   const validLoras = (recipe.loras || []).filter((l) => !l.missing);
   const missingCount = (recipe.loras || []).length - validLoras.length;
-  state.settings.comfy.selectedLoras = validLoras.map((l) => ({ name: l.name, fileName: l.fileName, rawFileName: l.rawFileName, strength: l.strength, clipStrength: l.clipStrength, enabled: l.enabled !== false, triggerWords: l.triggerWords || [], previewUrl: l.previewUrl || '', baseModel: recipe.baseModel || '' }));
+  setActiveLoraList(validLoras.map((l) => ({ name: l.name, fileName: l.fileName, rawFileName: l.rawFileName, strength: l.strength, clipStrength: l.clipStrength, enabled: l.enabled !== false, triggerWords: l.triggerWords || [], previewUrl: l.previewUrl || '', baseModel: recipe.baseModel || '' })));
   if (mode === 'full') {
     if (recipe.prompt) $('input-scene-tags').value = recipe.prompt;
     if (recipe.steps) state.settings.comfy.steps = recipe.steps;
@@ -4960,8 +5270,8 @@ function bindEvents() {
   });
 
   $('btn-dc-webhook-send')?.addEventListener('click', async () => {
-    const art = state.sharingArt;
-    if (!art) return;
+    const arts = state.sharingArts.length ? state.sharingArts : (state.sharingArt ? [state.sharingArt] : []);
+    if (!arts.length) return;
     const dc = ensureDiscordSettings();
     const wh = dc.webhooks.find((w) => w.id === state.selectedDcWebhookId) || dc.webhooks[0];
     if (!wh) {
@@ -4969,42 +5279,77 @@ function bindEvents() {
       return;
     }
     const btn = $('btn-dc-webhook-send');
-    const includePrompt = Boolean($('dc-include-prompt')?.checked);
-    const promptText = art.positivePrompt || art.scenePrompt || '';
+    const sysBtn = $('btn-dc-system-share');
+    const isBatch = arts.length > 1;
+    const includePrompt = !isBatch && Boolean($('dc-include-prompt')?.checked);
+    const promptText = isBatch ? '' : (arts[0].positivePrompt || arts[0].scenePrompt || '');
     const fmt = dc.imageFormat || 'original';
-    const baseName = `huisheng_${art.seed || Date.now()}`;
     btn.disabled = true;
+    if (sysBtn) sysBtn.disabled = true;
     const oldText = btn.textContent;
     btn.textContent = fmt === 'original' ? '发送中...' : '转换并发送中...';
     try {
-      const converted = await convertImageForShare(art.imageDataUrl, fmt, baseName);
-      await shareImageToDiscordWebhook({
+      const convertedItems = [];
+      let lastExt = 'png';
+      const stamp = Date.now();
+      for (let i = 0; i < arts.length; i++) {
+        const art = arts[i];
+        if (isBatch && fmt !== 'original') {
+          btn.textContent = `转换中 (${i + 1}/${arts.length})...`;
+        }
+        const baseName = `huisheng_${art.seed || stamp}_${i + 1}`;
+        const converted = await convertImageForShare(art.imageDataUrl, fmt, baseName);
+        lastExt = converted.ext || lastExt;
+        convertedItems.push({
+          dataUrl: converted.dataUrl,
+          fileName: converted.fileName,
+        });
+      }
+
+      const result = await shareImagesToDiscordWebhook({
         webhookUrl: wh.url,
-        dataUrl: converted.dataUrl,
-        fileName: converted.fileName,
+        items: convertedItems,
         promptText,
         includePrompt,
+        onBatchProgress: (batchIdx, totalBatches) => {
+          btn.textContent = totalBatches > 1 ? `发送中 (${batchIdx}/${totalBatches} 批)...` : '发送中...';
+        },
       });
       $('modal-discord-share').style.display = 'none';
-      const fmtTag = fmt === 'original' ? '' : ` · ${converted.ext.toUpperCase()}`;
-      showToast(`已发送到 #${wh.name}${fmtTag}${includePrompt ? '（含提示词）' : ''}`);
+      if (isBatch && state.galleryBatchMode) {
+        setGalleryBatchMode(false);
+      }
+      const fmtTag = fmt === 'original' ? '' : ` · ${lastExt.toUpperCase()}`;
+      if (isBatch) {
+        const batchNote = result.batches > 1 ? `分 ${result.batches} 批` : '';
+        showToast(`已${batchNote}发送 ${arts.length} 张作品到 #${wh.name}${fmtTag}`);
+      } else {
+        showToast(`已发送到 #${wh.name}${fmtTag}${includePrompt ? '（含提示词）' : ''}`);
+      }
     } catch (err) {
       showToast(err.message || '发送到 Discord 失败', 3800);
     } finally {
       btn.disabled = false;
+      if (sysBtn) sysBtn.disabled = false;
       btn.textContent = oldText;
     }
   });
 
   $('btn-dc-system-share')?.addEventListener('click', async () => {
-    const art = state.sharingArt;
-    if (!art) return;
+    const arts = state.sharingArts.length ? state.sharingArts : (state.sharingArt ? [state.sharingArt] : []);
+    if (!arts.length) return;
     const dc = ensureDiscordSettings();
     const fmt = dc.imageFormat || 'original';
-    const includePrompt = Boolean($('dc-include-prompt')?.checked);
-    const promptText = art.positivePrompt || art.scenePrompt || '';
+    const isBatch = arts.length > 1;
+    const includePrompt = !isBatch && Boolean($('dc-include-prompt')?.checked);
+    const promptText = isBatch ? '' : (arts[0].positivePrompt || arts[0].scenePrompt || '');
     const block = includePrompt ? formatDiscordPromptBlock(promptText) : '';
-    const baseName = `huisheng_${art.seed || Date.now()}`;
+    const btn = $('btn-dc-system-share');
+    const whBtn = $('btn-dc-webhook-send');
+    const oldText = btn.textContent;
+    btn.disabled = true;
+    if (whBtn) whBtn.disabled = true;
+
     if (block) {
       rememberAppCopiedText(block);
       try {
@@ -5016,18 +5361,44 @@ function bindEvents() {
       }
     }
     try {
-      const converted = await convertImageForShare(art.imageDataUrl, fmt, baseName);
-      await shareImageViaSystem({
-        dataUrl: converted.dataUrl,
-        fileName: converted.fileName,
-        text: block,
+      const convertedItems = [];
+      let lastExt = 'png';
+      const stamp = Date.now();
+      for (let i = 0; i < arts.length; i++) {
+        const art = arts[i];
+        if (isBatch && fmt !== 'original') {
+          btn.textContent = `准备中 (${i + 1}/${arts.length})...`;
+        }
+        const baseName = `huisheng_${art.seed || stamp}_${i + 1}`;
+        const converted = await convertImageForShare(art.imageDataUrl, fmt, baseName);
+        lastExt = converted.ext || lastExt;
+        convertedItems.push({
+          dataUrl: converted.dataUrl,
+          fileName: converted.fileName,
+        });
+      }
+
+      await shareImagesViaSystem({
+        items: convertedItems,
+        text: isBatch ? '' : block,
       });
       $('modal-discord-share').style.display = 'none';
-      const fmtTag = fmt === 'original' ? '' : `（${converted.ext.toUpperCase()} 去元数据）`;
-      showToast(block ? `已呼出系统分享${fmtTag}，提示词已顺手复制` : `已呼出系统分享${fmtTag}`);
+      if (isBatch && state.galleryBatchMode) {
+        setGalleryBatchMode(false);
+      }
+      const fmtTag = fmt === 'original' ? '' : `（${lastExt.toUpperCase()} 去元数据）`;
+      if (isBatch) {
+        showToast(`已呼出系统分享（共 ${arts.length} 张${fmt === 'original' ? '' : ` · ${lastExt.toUpperCase()}`}）`);
+      } else {
+        showToast(block ? `已呼出系统分享${fmtTag}，提示词已顺手复制` : `已呼出系统分享${fmtTag}`);
+      }
     } catch (err) {
       if (err?.name === 'AbortError') return;
       showToast(err.message || '呼出系统分享失败', 3600);
+    } finally {
+      btn.disabled = false;
+      if (whBtn) whBtn.disabled = false;
+      btn.textContent = oldText;
     }
   });
   $('btn-result-copy-prompt')?.addEventListener('click', (e) => {
@@ -5503,6 +5874,7 @@ function bindEvents() {
     updateDeleteWorkflowBtn();
     persistComfySettings();
     renderComfyStageControls();
+    renderStudioLoraList();
     renderEnginePresetStrip();
   });
   $('btn-delete-comfy-wf').addEventListener('click', async () => {
@@ -5518,6 +5890,7 @@ function bindEvents() {
     await persistComfySettings();
     renderWorkflowSelect();
     renderComfyStageControls();
+    renderStudioLoraList();
     renderEnginePresetStrip();
     showToast('已删除该工作流');
   });
@@ -5532,10 +5905,16 @@ function bindEvents() {
       delete state.settings.comfy.workflowStageOverrides[wf.id];
       persistComfySettings();
       renderComfyStageControls();
-      showToast('已恢复工作流原始采样参数');
+      renderStudioLoraList();
+      renderEnginePresetStrip();
+      showToast('已恢复工作流原始阶段配置');
     }
   });
   $('studio-comfy-model').addEventListener('change', (e) => { const { type, name } = decodeComfyModelValue(e.target.value); state.settings.comfy.checkpoint = name; state.settings.comfy.baseModelType = type; persistComfySettings(); renderEnginePresetStrip(); });
+  $('studio-comfy-stage-model')?.addEventListener('change', (e) => {
+    const { type, name } = decodeComfyModelValue(e.target.value);
+    setActiveComfyStageOverride({ model: name || '', modelType: type || 'diffusion' });
+  });
   $('studio-comfy-sampler').addEventListener('change', (e) => { setActiveComfyStageOverride({ sampler: e.target.value }); });
   $('studio-comfy-scheduler').addEventListener('change', (e) => { setActiveComfyStageOverride({ scheduler: e.target.value }); });
   $('studio-comfy-steps').addEventListener('change', (e) => {
@@ -5629,6 +6008,7 @@ function bindEvents() {
       await persistComfySettings();
       renderWorkflowSelect();
       renderComfyStageControls();
+      renderStudioLoraList();
       renderEnginePresetStrip();
       const importedStages = inspectComfyWorkflowStages(saved.jsonText);
       const stageNote = importedStages.length > 1 ? `（已识别 ${importedStages.length} 个采样阶段）` : '';
@@ -5726,6 +6106,108 @@ function bindEvents() {
     renderGallery();
     $('modal-viewer').style.display = 'none';
     showToast('已从本地画册移除');
+  });
+
+  // 画册批量管理
+  $('btn-gallery-batch-toggle')?.addEventListener('click', () => {
+    setGalleryBatchMode(true);
+  });
+
+  $('btn-gallery-batch-done')?.addEventListener('click', () => {
+    if (state.galleryBatchBusy) return;
+    setGalleryBatchMode(false);
+  });
+
+  $('btn-gallery-select-all')?.addEventListener('click', () => {
+    if (!state.galleryBatchMode || state.galleryBatchBusy) return;
+    const allSelected = state.gallery.length > 0 && state.gallerySelectedIds.size >= state.gallery.length;
+    if (allSelected) {
+      state.gallerySelectedIds.clear();
+    } else {
+      state.gallery.forEach((a) => state.gallerySelectedIds.add(a.id));
+    }
+    $('gallery-grid')?.querySelectorAll('.art-card').forEach((card) => {
+      card.classList.toggle('selected', state.gallerySelectedIds.has(card.dataset.artId));
+    });
+    hideGalleryBatchDeleteConfirm();
+    updateGalleryBatchUi();
+  });
+
+  $('btn-gallery-batch-dc')?.addEventListener('click', () => {
+    if (state.galleryBatchBusy) return;
+    const selected = state.gallery.filter((a) => state.gallerySelectedIds.has(a.id));
+    if (!selected.length) return;
+    openDiscordShareModal(selected);
+  });
+
+  $('btn-gallery-batch-save')?.addEventListener('click', async () => {
+    if (state.galleryBatchBusy) return;
+    const selected = state.gallery.filter((a) => state.gallerySelectedIds.has(a.id));
+    if (!selected.length) return;
+    state.galleryBatchBusy = true;
+    const saveBtn = $('btn-gallery-batch-save');
+    const oldText = saveBtn ? saveBtn.textContent : '存到相册';
+    updateGalleryBatchUi();
+    let okCount = 0;
+    let failCount = 0;
+    const stamp = Date.now();
+    try {
+      for (let i = 0; i < selected.length; i++) {
+        const art = selected[i];
+        if (saveBtn) saveBtn.textContent = `保存中 (${i + 1}/${selected.length})...`;
+        try {
+          await saveImageToSystemGallery(art.imageDataUrl, `huisheng_${art.seed || stamp}_${i + 1}.png`);
+          okCount++;
+        } catch {
+          failCount++;
+        }
+      }
+      if (failCount === 0) {
+        showToast(`已将 ${okCount} 张作品保存到系统相册`);
+      } else {
+        showToast(`已保存 ${okCount} 张，${failCount} 张保存失败`, 3600);
+      }
+    } finally {
+      state.galleryBatchBusy = false;
+      if (saveBtn) saveBtn.textContent = oldText;
+      setGalleryBatchMode(false);
+    }
+  });
+
+  $('btn-gallery-batch-delete')?.addEventListener('click', () => {
+    if (state.galleryBatchBusy || !state.gallerySelectedIds.size) return;
+    const count = state.gallerySelectedIds.size;
+    const txt = $('gallery-batch-confirm-text');
+    if (txt) txt.textContent = `确认删除选中的 ${count} 张作品？`;
+    const actionsEl = $('gallery-batch-bar-actions');
+    const confirmEl = $('gallery-batch-confirm');
+    if (actionsEl) actionsEl.style.display = 'none';
+    if (confirmEl) confirmEl.style.display = 'flex';
+  });
+
+  $('btn-gallery-batch-delete-cancel')?.addEventListener('click', () => {
+    hideGalleryBatchDeleteConfirm();
+  });
+
+  $('btn-gallery-batch-delete-ok')?.addEventListener('click', async () => {
+    if (state.galleryBatchBusy) return;
+    const ids = Array.from(state.gallerySelectedIds);
+    if (!ids.length) return;
+    state.galleryBatchBusy = true;
+    const okBtn = $('btn-gallery-batch-delete-ok');
+    if (okBtn) okBtn.disabled = true;
+    try {
+      for (const id of ids) {
+        await db.deleteGalleryItem(id);
+      }
+      const idSet = new Set(ids);
+      state.gallery = state.gallery.filter((a) => !idSet.has(a.id));
+      showToast(`已从本地画册移除 ${ids.length} 张作品`);
+    } finally {
+      state.galleryBatchBusy = false;
+      if (okBtn) okBtn.disabled = false;
+      setGalleryBatchMode(false);
+    }
   });
 }
 
