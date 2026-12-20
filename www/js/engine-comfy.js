@@ -870,6 +870,184 @@ export function normalizeComfyApiWorkflow(jsonText) {
   return clean;
 }
 
+function getLinkedNodeId(val) {
+  if (Array.isArray(val) && val.length >= 1 && (typeof val[0] === 'string' || typeof val[0] === 'number')) {
+    return String(val[0]);
+  }
+  return null;
+}
+
+function computeWorkflowDepthMap(workflow) {
+  const memo = new Map();
+  const visiting = new Set();
+  const depthOf = (id) => {
+    if (memo.has(id)) return memo.get(id);
+    if (visiting.has(id)) return 0;
+    const node = workflow[id];
+    if (!node || !node.inputs) return 0;
+    visiting.add(id);
+    let maxParent = -1;
+    for (const val of Object.values(node.inputs)) {
+      const parentId = getLinkedNodeId(val);
+      if (parentId && workflow[parentId]) {
+        maxParent = Math.max(maxParent, depthOf(parentId));
+      }
+    }
+    visiting.delete(id);
+    const d = maxParent + 1;
+    memo.set(id, d);
+    return d;
+  };
+  for (const id of Object.keys(workflow)) depthOf(id);
+  return memo;
+}
+
+function findUpstreamUpscaleNode(workflow, startNodeId, claimedIds) {
+  const queue = [{ id: startNodeId, hops: 0 }];
+  const seen = new Set([startNodeId]);
+  while (queue.length) {
+    const { id, hops } = queue.shift();
+    if (hops > 4) continue;
+    const node = workflow[id];
+    if (!node || !node.inputs) continue;
+    if (hops > 0 && !claimedIds.has(id)) {
+      const ct = String(node.class_type || '');
+      if (/LatentUpscaleBy|ImageScaleBy|UltimateSDUpscale/i.test(ct)) {
+        if (typeof node.inputs.scale_by === 'number') {
+          return { nodeId: id, key: 'scale_by', value: node.inputs.scale_by };
+        }
+        if (typeof node.inputs.upscale_by === 'number') {
+          return { nodeId: id, key: 'upscale_by', value: node.inputs.upscale_by };
+        }
+      }
+    }
+    for (const k of ['latent_image', 'samples', 'image', 'pixels']) {
+      const pid = getLinkedNodeId(node.inputs[k]);
+      if (pid && !seen.has(pid) && workflow[pid]) {
+        seen.add(pid);
+        queue.push({ id: pid, hops: hops + 1 });
+      }
+    }
+  }
+  return null;
+}
+
+const GENERIC_SAMPLER_TITLES = new Set([
+  'ksampler', 'ksampler (advanced)', 'ksampleradvanced', 'ksampler (efficient)',
+  'samplercustom', 'samplercustomadvanced', 'clownsharksampler',
+]);
+
+/**
+ * 自动识别 ComfyUI API 工作流中的单采/多采阶段及原参数（按执行先后排序）
+ */
+export function inspectComfyWorkflowStages(jsonText) {
+  if (!jsonText) return [];
+  let workflow;
+  try {
+    workflow = normalizeComfyApiWorkflow(jsonText);
+  } catch {
+    return [];
+  }
+  const depthMap = computeWorkflowDepthMap(workflow);
+  const stageEntries = Object.entries(workflow).filter(([, node]) => {
+    const ct = String(node?.class_type || '');
+    return /KSampler(?!Select)|SamplerCustom|FaceDetailer|DetailerForEach/i.test(ct);
+  });
+  stageEntries.sort((a, b) => {
+    const da = depthMap.get(a[0]) ?? 0;
+    const db = depthMap.get(b[0]) ?? 0;
+    if (da !== db) return da - db;
+    return (Number(a[0]) || 0) - (Number(b[0]) || 0);
+  });
+
+  const claimedUpscalers = new Set();
+  const cnOrder = ['一采', '二采', '三采', '四采', '五采', '六采'];
+  let passIdx = 0;
+
+  return stageEntries.map(([nodeId, node], idx) => {
+    const ct = String(node.class_type || '');
+    const inputs = node.inputs || {};
+    const sigmasId = getLinkedNodeId(inputs.sigmas);
+    const sigmasNode = sigmasId ? workflow[sigmasId] : null;
+    const samplerId = getLinkedNodeId(inputs.sampler);
+    const samplerNode = samplerId ? workflow[samplerId] : null;
+    const guiderId = getLinkedNodeId(inputs.guider);
+    const guiderNode = guiderId ? workflow[guiderId] : null;
+    const noiseId = getLinkedNodeId(inputs.noise);
+    const noiseNode = noiseId ? workflow[noiseId] : null;
+
+    let steps = null;
+    let stepsNodeId = null;
+    if (typeof inputs.steps === 'number') { steps = inputs.steps; stepsNodeId = nodeId; }
+    else if (sigmasNode?.inputs && typeof sigmasNode.inputs.steps === 'number') { steps = sigmasNode.inputs.steps; stepsNodeId = sigmasId; }
+
+    let cfg = null;
+    let cfgNodeId = null;
+    if (typeof inputs.cfg === 'number') { cfg = inputs.cfg; cfgNodeId = nodeId; }
+    else if (guiderNode?.inputs && typeof guiderNode.inputs.cfg === 'number') { cfg = guiderNode.inputs.cfg; cfgNodeId = guiderId; }
+
+    let denoise = null;
+    let denoiseNodeId = null;
+    if (typeof inputs.denoise === 'number') { denoise = inputs.denoise; denoiseNodeId = nodeId; }
+    else if (sigmasNode?.inputs && typeof sigmasNode.inputs.denoise === 'number') { denoise = sigmasNode.inputs.denoise; denoiseNodeId = sigmasId; }
+
+    let sampler = '';
+    let samplerNodeId = null;
+    if (typeof inputs.sampler_name === 'string') { sampler = inputs.sampler_name; samplerNodeId = nodeId; }
+    else if (samplerNode?.inputs && typeof samplerNode.inputs.sampler_name === 'string') { sampler = samplerNode.inputs.sampler_name; samplerNodeId = samplerId; }
+
+    let scheduler = '';
+    let schedulerNodeId = null;
+    if (typeof inputs.scheduler === 'string') { scheduler = inputs.scheduler; schedulerNodeId = nodeId; }
+    else if (sigmasNode?.inputs && typeof sigmasNode.inputs.scheduler === 'string') { scheduler = sigmasNode.inputs.scheduler; schedulerNodeId = sigmasId; }
+
+    let seedNodeId = null;
+    let seedKey = '';
+    if ('seed' in inputs && typeof inputs.seed === 'number') { seedNodeId = nodeId; seedKey = 'seed'; }
+    else if ('noise_seed' in inputs && typeof inputs.noise_seed === 'number') { seedNodeId = nodeId; seedKey = 'noise_seed'; }
+    else if (noiseNode?.inputs && 'noise_seed' in noiseNode.inputs) { seedNodeId = noiseId; seedKey = 'noise_seed'; }
+
+    const upscale = findUpstreamUpscaleNode(workflow, nodeId, claimedUpscalers);
+    if (upscale) claimedUpscalers.add(upscale.nodeId);
+
+    const rawTitle = String(node._meta?.title || '').trim();
+    const isGenericTitle = !rawTitle || GENERIC_SAMPLER_TITLES.has(rawTitle.toLowerCase()) || rawTitle.toLowerCase() === ct.toLowerCase();
+    let label = rawTitle;
+    if (isGenericTitle) {
+      if (/FaceDetailer/i.test(ct)) label = '面部精修';
+      else if (/Detailer/i.test(ct)) label = '局部精修';
+      else if (stageEntries.length === 1) label = '单采';
+      else {
+        label = cnOrder[passIdx] || `阶段 ${idx + 1}`;
+        passIdx += 1;
+      }
+    } else if (!/Detailer/i.test(ct)) {
+      passIdx += 1;
+    }
+
+    return {
+      nodeId,
+      classType: ct,
+      label,
+      steps,
+      stepsNodeId,
+      cfg,
+      cfgNodeId,
+      denoise,
+      denoiseNodeId,
+      sampler,
+      samplerNodeId,
+      scheduler,
+      schedulerNodeId,
+      seedNodeId,
+      seedKey,
+      scaleBy: upscale ? upscale.value : null,
+      scaleNodeId: upscale ? upscale.nodeId : null,
+      scaleKey: upscale ? upscale.key : '',
+    };
+  });
+}
+
 function injectCustomWorkflow(jsonText, params) {
   let workflow = normalizeComfyApiWorkflow(jsonText);
   const loraSyntax = formatLoraManagerSyntax(params.selectedLoras || []);
@@ -923,26 +1101,79 @@ function injectCustomWorkflow(jsonText, params) {
     }
   }
   if (!hasPlaceholder) {
-    for (const ks of nodes.filter((n) => /KSampler/i.test(n.class_type || ''))) {
-      if (!ks.inputs) continue;
-      if ('seed' in ks.inputs) ks.inputs.seed = params.seed;
-      if ('noise_seed' in ks.inputs) ks.inputs.noise_seed = params.seed;
-      if ('steps' in ks.inputs) ks.inputs.steps = params.steps;
-      if ('cfg' in ks.inputs) ks.inputs.cfg = params.cfg;
-      if (params.sampler && 'sampler_name' in ks.inputs) ks.inputs.sampler_name = params.sampler;
-      if (params.scheduler && 'scheduler' in ks.inputs) ks.inputs.scheduler = params.scheduler;
-      const posRef = Array.isArray(ks.inputs.positive) ? String(ks.inputs.positive[0]) : null;
-      const negRef = Array.isArray(ks.inputs.negative) ? String(ks.inputs.negative[0]) : null;
+    // 1. 提示词、画幅与随机种子始终注入
+    const injectPromptFromPair = (posVal, negVal) => {
+      const posRef = getLinkedNodeId(posVal);
+      const negRef = getLinkedNodeId(negVal);
       if (posRef && workflow[posRef]?.inputs && 'text' in workflow[posRef].inputs) workflow[posRef].inputs.text = params.positive;
       if (negRef && workflow[negRef]?.inputs && 'text' in workflow[negRef].inputs) workflow[negRef].inputs.text = params.negative;
-    }
+    };
     for (const node of nodes) {
       const ct = String(node.class_type || '');
       if (!node.inputs) continue;
+      if (/KSampler(?!Select)|SamplerCustom|FaceDetailer|DetailerForEach/i.test(ct)) {
+        if ('seed' in node.inputs && typeof node.inputs.seed === 'number') node.inputs.seed = params.seed;
+        if ('noise_seed' in node.inputs && typeof node.inputs.noise_seed === 'number') node.inputs.noise_seed = params.seed;
+        injectPromptFromPair(node.inputs.positive, node.inputs.negative);
+      }
+      if (/Guider/i.test(ct)) {
+        injectPromptFromPair(node.inputs.positive ?? node.inputs.conditioning, node.inputs.negative);
+      }
       if (/RandomNoise/i.test(ct) && 'noise_seed' in node.inputs) node.inputs.noise_seed = params.seed;
-      if (/BasicScheduler/i.test(ct)) { if ('steps' in node.inputs) node.inputs.steps = params.steps; if (params.scheduler && 'scheduler' in node.inputs) node.inputs.scheduler = params.scheduler; }
-      if (/KSamplerSelect/i.test(ct) && params.sampler && 'sampler_name' in node.inputs) node.inputs.sampler_name = params.sampler;
-      if (/Empty.*LatentImage/i.test(ct)) { if ('width' in node.inputs) node.inputs.width = params.width; if ('height' in node.inputs) node.inputs.height = params.height; }
+      if (/Empty.*LatentImage/i.test(ct)) {
+        if ('width' in node.inputs) node.inputs.width = params.width;
+        if ('height' in node.inputs) node.inputs.height = params.height;
+      }
+    }
+
+    // 2. 若未开启「完全沿用工作流原参数」，按阶段精准写入采样参数
+    if (!params.preserveWorkflowParams) {
+      const stages = inspectComfyWorkflowStages(JSON.stringify(workflow));
+      const stageOverrides = (params.stageOverrides && typeof params.stageOverrides === 'object') ? params.stageOverrides : {};
+      const isMulti = stages.length > 1;
+
+      if (stages.length > 0) {
+        for (const st of stages) {
+          const ov = stageOverrides[st.nodeId] || {};
+          const stepsVal = ov.steps != null ? Number(ov.steps) : (!isMulti ? params.steps : null);
+          const cfgVal = ov.cfg != null ? Number(ov.cfg) : (!isMulti ? params.cfg : null);
+          const denoiseVal = ov.denoise != null ? Number(ov.denoise) : null;
+          const samplerVal = ov.sampler || (!isMulti ? params.sampler : '');
+          const schedulerVal = ov.scheduler || (!isMulti ? params.scheduler : '');
+          const scaleVal = ov.scaleBy != null ? Number(ov.scaleBy) : null;
+
+          if (st.stepsNodeId && workflow[st.stepsNodeId]?.inputs && Number.isFinite(stepsVal)) {
+            workflow[st.stepsNodeId].inputs.steps = Math.min(150, Math.max(1, Math.round(stepsVal)));
+          }
+          if (st.cfgNodeId && workflow[st.cfgNodeId]?.inputs && Number.isFinite(cfgVal)) {
+            workflow[st.cfgNodeId].inputs.cfg = Math.min(30, Math.max(0, cfgVal));
+          }
+          if (st.denoiseNodeId && workflow[st.denoiseNodeId]?.inputs && Number.isFinite(denoiseVal)) {
+            workflow[st.denoiseNodeId].inputs.denoise = Math.min(1, Math.max(0, Number(denoiseVal.toFixed(2))));
+          }
+          if (st.samplerNodeId && workflow[st.samplerNodeId]?.inputs && samplerVal) {
+            workflow[st.samplerNodeId].inputs.sampler_name = samplerVal;
+          }
+          if (st.schedulerNodeId && workflow[st.schedulerNodeId]?.inputs && schedulerVal) {
+            workflow[st.schedulerNodeId].inputs.scheduler = schedulerVal;
+          }
+          if (st.scaleNodeId && st.scaleKey && workflow[st.scaleNodeId]?.inputs && Number.isFinite(scaleVal)) {
+            workflow[st.scaleNodeId].inputs[st.scaleKey] = Math.min(4, Math.max(1, Number(scaleVal.toFixed(2))));
+          }
+        }
+      } else {
+        for (const node of nodes) {
+          const ct = String(node.class_type || '');
+          if (!node.inputs) continue;
+          if (/BasicScheduler/i.test(ct)) {
+            if ('steps' in node.inputs) node.inputs.steps = params.steps;
+            if (params.scheduler && 'scheduler' in node.inputs) node.inputs.scheduler = params.scheduler;
+          }
+          if (/KSamplerSelect/i.test(ct) && params.sampler && 'sampler_name' in node.inputs) {
+            node.inputs.sampler_name = params.sampler;
+          }
+        }
+      }
     }
   }
   return workflow;
@@ -966,6 +1197,10 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
   if (!customWorkflowJson) {
     throw new Error('请先点「+ 导入」选择一个 ComfyUI 工作流 (API JSON) 后再生图');
   }
+  const wfId = comfyConfig.workflowId || '';
+  const allOverrides = (comfyConfig.workflowStageOverrides && typeof comfyConfig.workflowStageOverrides === 'object')
+    ? comfyConfig.workflowStageOverrides
+    : {};
   const promptGraph = injectCustomWorkflow(customWorkflowJson, {
     baseModel: (comfyConfig.checkpoint || '').trim(),
     baseModelType: comfyConfig.baseModelType || 'diffusion',
@@ -973,6 +1208,8 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
     positive: positivePrompt.trim(), negative: (negativePrompt || '').trim(),
     width, height, steps, cfg, seed: finalSeed,
     sampler: normSample.sampler || '', scheduler: normSample.scheduler || '',
+    preserveWorkflowParams: Boolean(comfyConfig.preserveWorkflowParams),
+    stageOverrides: (wfId && allOverrides[wfId]) ? allOverrides[wfId] : {},
   });
   onProgress('已提交生图任务至本地 ComfyUI...');
   const queueRes = await smartHttpJson({ url: `${host}/prompt`, method: 'POST', body: { prompt: promptGraph, client_id: `huisheng_${Date.now()}` }, timeoutMs: 30000 });

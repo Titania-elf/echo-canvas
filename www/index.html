@@ -304,24 +304,47 @@
               </div>
 
               <div id="ins-comfy-extra-wrap" style="display:none;">
-                <div class="two-col">
-                  <div class="field-group">
-                    <label class="field-label">采样步数</label>
-                    <input type="number" id="studio-comfy-steps" class="input sm-in" min="1" max="80" />
-                  </div>
-                  <div class="field-group">
-                    <label class="field-label">CFG 引导</label>
-                    <input type="number" id="studio-comfy-cfg" class="input sm-in" step="0.5" min="1" max="20" />
-                  </div>
+                <div class="comfy-preserve-row">
+                  <label class="switch-label compact">
+                    <input type="checkbox" id="studio-comfy-preserve-params" />
+                    <span>完全沿用工作流原参数</span>
+                  </label>
+                  <div class="comfy-preserve-hint" id="studio-comfy-preserve-hint" style="display:none;">已锁定：仅替换提示词、画幅、底模、LoRA 与随机种子</div>
                 </div>
-                <div class="two-col">
-                  <div class="field-group">
-                    <label class="field-label">采样器</label>
-                    <select id="studio-comfy-sampler" class="input sm-in"></select>
+                <div id="studio-comfy-param-fields" class="comfy-param-fields">
+                  <div class="comfy-stage-bar" id="studio-comfy-stage-bar" style="display:none;">
+                    <div class="comfy-stage-tabs no-bar" id="studio-comfy-stage-tabs"></div>
+                    <button type="button" class="comfy-stage-reset" id="btn-comfy-reset-stages" title="恢复工作流原始参数">恢复原值</button>
                   </div>
-                  <div class="field-group">
-                    <label class="field-label">调度器</label>
-                    <select id="studio-comfy-scheduler" class="input sm-in"></select>
+                  <div class="two-col">
+                    <div class="field-group">
+                      <label class="field-label">采样步数</label>
+                      <input type="number" id="studio-comfy-steps" class="input sm-in" min="1" max="150" />
+                    </div>
+                    <div class="field-group">
+                      <label class="field-label">CFG 引导</label>
+                      <input type="number" id="studio-comfy-cfg" class="input sm-in" step="0.5" min="0" max="30" />
+                    </div>
+                  </div>
+                  <div class="two-col" id="studio-comfy-denoise-row" style="display:none;">
+                    <div class="field-group" id="studio-comfy-denoise-group">
+                      <label class="field-label">重绘幅度</label>
+                      <input type="number" id="studio-comfy-denoise" class="input sm-in" step="0.05" min="0" max="1" />
+                    </div>
+                    <div class="field-group" id="studio-comfy-scale-group" style="display:none;">
+                      <label class="field-label">放大倍率</label>
+                      <input type="number" id="studio-comfy-scale-by" class="input sm-in" step="0.1" min="1" max="4" />
+                    </div>
+                  </div>
+                  <div class="two-col">
+                    <div class="field-group">
+                      <label class="field-label">采样器</label>
+                      <select id="studio-comfy-sampler" class="input sm-in"></select>
+                    </div>
+                    <div class="field-group">
+                      <label class="field-label">调度器</label>
+                      <select id="studio-comfy-scheduler" class="input sm-in"></select>
+                    </div>
                   </div>
                 </div>
               </div>

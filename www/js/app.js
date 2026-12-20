@@ -24,6 +24,7 @@ import {
   fetchComfyRecipeFolders,
   fetchLoraManagerRecipes,
   normalizeComfyApiWorkflow,
+  inspectComfyWorkflowStages,
   normalizeFolderPath,
   fetchComfyPreviewMedia,
   getCachedComfyPreview,
@@ -76,6 +77,7 @@ const state = {
   workshopAttachLabel: '',
   workshopSending: false,
   workshopAbortController: null,
+  activeComfyStageIdx: 0,
   isGenerating: false,
   updater: {
     nativeState: null,
@@ -3228,13 +3230,156 @@ function renderStudioLoraList() {
   });
 }
 
+function getActiveComfyWorkflow() {
+  const wfId = state.settings.comfy.workflowId || '';
+  return state.workflows.find((w) => w.id === wfId) || null;
+}
+
+function getActiveComfyWorkflowStages() {
+  const wf = getActiveComfyWorkflow();
+  if (!wf?.jsonText) return [];
+  return inspectComfyWorkflowStages(wf.jsonText);
+}
+
+function ensureSelectHasOption(sel, value) {
+  if (!sel || !value) return;
+  const exists = Array.from(sel.options).some((o) => o.value === value);
+  if (!exists) {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = value;
+    sel.appendChild(opt);
+  }
+}
+
+function getEffectiveComfyStageParams(wfId, stage, isMulti) {
+  const c = state.settings.comfy;
+  const overridesMap = (c.workflowStageOverrides && typeof c.workflowStageOverrides === 'object')
+    ? c.workflowStageOverrides
+    : {};
+  const ov = (wfId && stage && overridesMap[wfId] && overridesMap[wfId][stage.nodeId])
+    ? overridesMap[wfId][stage.nodeId]
+    : {};
+  return {
+    steps: ov.steps != null ? Number(ov.steps) : (stage?.steps != null ? stage.steps : (isMulti ? 20 : (c.steps ?? 26))),
+    cfg: ov.cfg != null ? Number(ov.cfg) : (stage?.cfg != null ? stage.cfg : (isMulti ? 6.5 : (c.cfg ?? 6.5))),
+    denoise: ov.denoise != null ? Number(ov.denoise) : (stage?.denoise != null ? stage.denoise : null),
+    scaleBy: ov.scaleBy != null ? Number(ov.scaleBy) : (stage?.scaleBy != null ? stage.scaleBy : null),
+    sampler: ov.sampler || stage?.sampler || c.sampler || 'euler_ancestral',
+    scheduler: ov.scheduler || stage?.scheduler || c.scheduler || 'normal',
+    hasOverride: Object.keys(ov).length > 0,
+  };
+}
+
+function setActiveComfyStageOverride(patch) {
+  const c = state.settings.comfy;
+  const wf = getActiveComfyWorkflow();
+  const stages = getActiveComfyWorkflowStages();
+  if (!c.workflowStageOverrides || typeof c.workflowStageOverrides !== 'object') {
+    c.workflowStageOverrides = {};
+  }
+  const idx = Math.min(Math.max(0, state.activeComfyStageIdx || 0), Math.max(0, stages.length - 1));
+  const stage = stages[idx] || null;
+  if (wf && stage) {
+    if (!c.workflowStageOverrides[wf.id]) c.workflowStageOverrides[wf.id] = {};
+    c.workflowStageOverrides[wf.id][stage.nodeId] = {
+      ...(c.workflowStageOverrides[wf.id][stage.nodeId] || {}),
+      ...patch,
+    };
+  }
+  // 单采或第一阶段同步回基础字段，保持预设与历史显示一致
+  if (stages.length <= 1 || idx === 0) {
+    if (patch.steps != null) c.steps = patch.steps;
+    if (patch.cfg != null) c.cfg = patch.cfg;
+    if (patch.sampler) c.sampler = patch.sampler;
+    if (patch.scheduler) c.scheduler = patch.scheduler;
+  }
+  persistComfySettings();
+  renderComfyStageControls();
+  renderEnginePresetStrip();
+}
+
+function renderComfyStageControls() {
+  const c = state.settings.comfy;
+  const preserve = Boolean(c.preserveWorkflowParams);
+  const preserveChk = $('studio-comfy-preserve-params');
+  const preserveHint = $('studio-comfy-preserve-hint');
+  const fieldsWrap = $('studio-comfy-param-fields');
+  if (preserveChk) preserveChk.checked = preserve;
+  if (preserveHint) preserveHint.style.display = preserve ? '' : 'none';
+  if (fieldsWrap) fieldsWrap.classList.toggle('locked', preserve);
+
+  const wf = getActiveComfyWorkflow();
+  const stages = getActiveComfyWorkflowStages();
+  const isMulti = stages.length > 1;
+  if (state.activeComfyStageIdx >= stages.length) state.activeComfyStageIdx = 0;
+
+  const stageBar = $('studio-comfy-stage-bar');
+  const tabsEl = $('studio-comfy-stage-tabs');
+  const resetBtn = $('btn-comfy-reset-stages');
+  const wfOverrides = (wf && c.workflowStageOverrides?.[wf.id]) ? c.workflowStageOverrides[wf.id] : null;
+  const hasAnyOverride = Boolean(wfOverrides && Object.keys(wfOverrides).length > 0);
+
+  if (stageBar && tabsEl) {
+    if (isMulti) {
+      stageBar.style.display = 'flex';
+      tabsEl.innerHTML = stages.map((st, idx) => {
+        const eff = getEffectiveComfyStageParams(wf?.id, st, true);
+        const stepBadge = Number.isFinite(eff.steps) ? ` ${eff.steps}步` : '';
+        return `<button type="button" class="comfy-stage-tab ${idx === state.activeComfyStageIdx ? 'active' : ''}" data-comfy-stage-idx="${idx}">${escapeHtml(st.label)}${escapeHtml(stepBadge)}</button>`;
+      }).join('');
+      tabsEl.querySelectorAll('[data-comfy-stage-idx]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.activeComfyStageIdx = Number(btn.dataset.comfyStageIdx) || 0;
+          renderComfyStageControls();
+        });
+      });
+      if (resetBtn) resetBtn.style.display = hasAnyOverride ? '' : 'none';
+    } else {
+      stageBar.style.display = hasAnyOverride ? 'flex' : 'none';
+      tabsEl.innerHTML = hasAnyOverride ? '<span class="comfy-stage-single-hint">已微调当前工作流参数</span>' : '';
+      if (resetBtn) resetBtn.style.display = hasAnyOverride ? '' : 'none';
+    }
+  }
+
+  const activeStage = stages[state.activeComfyStageIdx] || null;
+  const eff = getEffectiveComfyStageParams(wf?.id, activeStage, isMulti);
+
+  if ($('studio-comfy-steps')) $('studio-comfy-steps').value = eff.steps ?? 26;
+  if ($('studio-comfy-cfg')) $('studio-comfy-cfg').value = eff.cfg ?? 6.5;
+
+  const samplerSel = $('studio-comfy-sampler');
+  const schedulerSel = $('studio-comfy-scheduler');
+  if (samplerSel) {
+    ensureSelectHasOption(samplerSel, eff.sampler);
+    samplerSel.value = eff.sampler;
+  }
+  if (schedulerSel) {
+    ensureSelectHasOption(schedulerSel, eff.scheduler);
+    schedulerSel.value = eff.scheduler;
+  }
+
+  const denoiseRow = $('studio-comfy-denoise-row');
+  const denoiseGroup = $('studio-comfy-denoise-group');
+  const scaleGroup = $('studio-comfy-scale-group');
+  const showDenoise = activeStage && activeStage.denoiseNodeId != null;
+  const showScale = activeStage && activeStage.scaleNodeId != null;
+  if (denoiseRow) denoiseRow.style.display = (showDenoise || showScale) ? '' : 'none';
+  if (denoiseGroup) denoiseGroup.style.display = showDenoise ? '' : 'none';
+  if (scaleGroup) scaleGroup.style.display = showScale ? '' : 'none';
+  if ($('studio-comfy-denoise') && showDenoise) {
+    $('studio-comfy-denoise').value = eff.denoise != null ? Number(eff.denoise.toFixed(2)) : 1;
+  }
+  if ($('studio-comfy-scale-by') && showScale) {
+    $('studio-comfy-scale-by').value = eff.scaleBy != null ? Number(eff.scaleBy.toFixed(2)) : 1.5;
+  }
+}
+
 function renderComfyStudioPanel() {
   renderWorkflowSelect();
   populateComfyModelSelect($('studio-comfy-model'));
   populateComfySamplerSelects();
-  const c = state.settings.comfy;
-  if ($('studio-comfy-steps')) $('studio-comfy-steps').value = c.steps ?? 26;
-  if ($('studio-comfy-cfg')) $('studio-comfy-cfg').value = c.cfg ?? 6.5;
+  renderComfyStageControls();
   renderStudioLoraList();
 }
 
@@ -5389,23 +5534,69 @@ function bindEvents() {
   $('studio-nai-uc')?.addEventListener('change', (e) => { state.settings.nai.ucPreset = e.target.value; persistNaiSettings(); renderEnginePresetStrip(); });
   $('studio-nai-quality')?.addEventListener('change', (e) => { state.settings.nai.qualityToggle = e.target.checked; persistNaiSettings(); renderEnginePresetStrip(); });
 
-  $('studio-comfy-workflow').addEventListener('change', (e) => { state.settings.comfy.workflowId = e.target.value; updateDeleteWorkflowBtn(); persistComfySettings(); renderEnginePresetStrip(); });
+  $('studio-comfy-workflow').addEventListener('change', (e) => {
+    state.settings.comfy.workflowId = e.target.value;
+    state.activeComfyStageIdx = 0;
+    updateDeleteWorkflowBtn();
+    persistComfySettings();
+    renderComfyStageControls();
+    renderEnginePresetStrip();
+  });
   $('btn-delete-comfy-wf').addEventListener('click', async () => {
     const id = $('studio-comfy-workflow').value;
     if (!id) return;
     await db.deleteWorkflow(id);
     state.workflows = await db.listWorkflows();
     state.settings.comfy.workflowId = state.workflows[0]?.id || '';
+    state.activeComfyStageIdx = 0;
+    if (state.settings.comfy.workflowStageOverrides?.[id]) {
+      delete state.settings.comfy.workflowStageOverrides[id];
+    }
     await persistComfySettings();
     renderWorkflowSelect();
+    renderComfyStageControls();
     renderEnginePresetStrip();
     showToast('已删除该工作流');
   });
+  $('studio-comfy-preserve-params')?.addEventListener('change', (e) => {
+    state.settings.comfy.preserveWorkflowParams = e.target.checked;
+    persistComfySettings();
+    renderComfyStageControls();
+  });
+  $('btn-comfy-reset-stages')?.addEventListener('click', () => {
+    const wf = getActiveComfyWorkflow();
+    if (wf && state.settings.comfy.workflowStageOverrides?.[wf.id]) {
+      delete state.settings.comfy.workflowStageOverrides[wf.id];
+      persistComfySettings();
+      renderComfyStageControls();
+      showToast('已恢复工作流原始采样参数');
+    }
+  });
   $('studio-comfy-model').addEventListener('change', (e) => { const { type, name } = decodeComfyModelValue(e.target.value); state.settings.comfy.checkpoint = name; state.settings.comfy.baseModelType = type; persistComfySettings(); renderEnginePresetStrip(); });
-  $('studio-comfy-sampler').addEventListener('change', (e) => { state.settings.comfy.sampler = e.target.value; persistComfySettings(); renderEnginePresetStrip(); });
-  $('studio-comfy-scheduler').addEventListener('change', (e) => { state.settings.comfy.scheduler = e.target.value; persistComfySettings(); renderEnginePresetStrip(); });
-  $('studio-comfy-steps').addEventListener('change', (e) => { state.settings.comfy.steps = Math.min(80, Math.max(1, Number(e.target.value) || 26)); persistComfySettings(); renderEnginePresetStrip(); });
-  $('studio-comfy-cfg').addEventListener('change', (e) => { state.settings.comfy.cfg = Math.min(20, Math.max(1, Number(e.target.value) || 6.5)); persistComfySettings(); renderEnginePresetStrip(); });
+  $('studio-comfy-sampler').addEventListener('change', (e) => { setActiveComfyStageOverride({ sampler: e.target.value }); });
+  $('studio-comfy-scheduler').addEventListener('change', (e) => { setActiveComfyStageOverride({ scheduler: e.target.value }); });
+  $('studio-comfy-steps').addEventListener('change', (e) => {
+    const val = Math.min(150, Math.max(1, Math.round(Number(e.target.value) || 26)));
+    e.target.value = val;
+    setActiveComfyStageOverride({ steps: val });
+  });
+  $('studio-comfy-cfg').addEventListener('change', (e) => {
+    const val = Math.min(30, Math.max(0, Number(e.target.value) || 0));
+    e.target.value = val;
+    setActiveComfyStageOverride({ cfg: val });
+  });
+  $('studio-comfy-denoise')?.addEventListener('change', (e) => {
+    const val = Math.min(1, Math.max(0, Number(e.target.value)));
+    const safe = Number.isFinite(val) ? Number(val.toFixed(2)) : 1;
+    e.target.value = safe;
+    setActiveComfyStageOverride({ denoise: safe });
+  });
+  $('studio-comfy-scale-by')?.addEventListener('change', (e) => {
+    const val = Math.min(4, Math.max(1, Number(e.target.value) || 1.5));
+    const safe = Number(val.toFixed(2));
+    e.target.value = safe;
+    setActiveComfyStageOverride({ scaleBy: safe });
+  });
   $('btn-open-lora-picker').addEventListener('click', openLoraPicker);
   $('btn-refresh-loras').addEventListener('click', () => {
     clearComfyPreviewCache({ onlyFailed: true });
@@ -5471,10 +5662,14 @@ function bindEvents() {
       });
       state.workflows = await db.listWorkflows();
       state.settings.comfy.workflowId = saved.id;
+      state.activeComfyStageIdx = 0;
       await persistComfySettings();
       renderWorkflowSelect();
+      renderComfyStageControls();
       renderEnginePresetStrip();
-      showToast(`已导入并切换到工作流「${saved.name}」`);
+      const importedStages = inspectComfyWorkflowStages(saved.jsonText);
+      const stageNote = importedStages.length > 1 ? `（已识别 ${importedStages.length} 个采样阶段）` : '';
+      showToast(`已导入并切换到工作流「${saved.name}」${stageNote}`);
     } catch (err) {
       showToast(err?.message || '导入失败：请选择 ComfyUI 导出的有效 API JSON 文件', 5200);
     }

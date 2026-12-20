@@ -161,6 +161,8 @@ export const DEFAULT_SETTINGS = {
     height: 1216,
     sampler: 'euler_ancestral',
     scheduler: 'normal',
+    preserveWorkflowParams: false,
+    workflowStageOverrides: {},
     selectedLoras: [],
     cachedDiffusionModels: [],
     cachedCheckpoints: [],
