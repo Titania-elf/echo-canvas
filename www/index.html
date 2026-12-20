@@ -401,9 +401,40 @@
               </div>
               <div class="ws-composer">
                 <input type="file" id="input-ws-image" accept="image/*" hidden />
-                <button type="button" class="ws-img-btn" id="btn-ws-attach-img" title="附带参考图" aria-label="附带参考图">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
-                </button>
+                <div class="ws-attach-anchor" id="ws-attach-anchor">
+                  <button type="button" class="ws-img-btn" id="btn-ws-attach-img" title="添加参考图" aria-label="添加参考图">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+                  </button>
+                  <div class="ws-attach-menu" id="ws-attach-menu">
+                    <button type="button" class="ws-attach-menu-item" id="btn-ws-pick-local">
+                      <span class="ws-attach-menu-icon">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                      </span>
+                      <span class="ws-attach-menu-text">
+                        <strong>手机相册</strong>
+                        <small>从本地上传参考图</small>
+                      </span>
+                    </button>
+                    <button type="button" class="ws-attach-menu-item" id="btn-ws-pick-sites">
+                      <span class="ws-attach-menu-icon accent">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                      </span>
+                      <span class="ws-attach-menu-text">
+                        <strong>逛图站选图</strong>
+                        <small>Danbooru / P站 / Pinterest 一键选入</small>
+                      </span>
+                    </button>
+                    <button type="button" class="ws-attach-menu-item" id="btn-ws-pick-gallery">
+                      <span class="ws-attach-menu-icon">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+                      </span>
+                      <span class="ws-attach-menu-text">
+                        <strong>APP 画册</strong>
+                        <small>使用历史绘制的成图</small>
+                      </span>
+                    </button>
+                  </div>
+                </div>
                 <textarea id="input-ws-message" class="ws-input" rows="1" placeholder="描述画面想法，或附参考图一键反推融合…"></textarea>
                 <button type="button" class="btn-primary ws-send-btn" id="btn-ws-send">发送</button>
               </div>
@@ -497,6 +528,13 @@
 
       <!-- TAB 3: 图站（画廊式浏览：Danbooru & Pixiv） -->
       <section class="tab-panel" id="tab-sites">
+        <div class="site-ws-pick-banner" id="site-ws-pick-banner" style="display:none;">
+          <div class="site-ws-pick-info">
+            <span class="site-ws-pick-dot"></span>
+            <span>正在为<strong>提示词工坊</strong>挑选参考图（点卡片右下角「选入」即可带回）</span>
+          </div>
+          <button type="button" class="btn-soft sm" id="btn-site-ws-pick-back">← 返回工坊</button>
+        </div>
         <div class="site-browser-bar" id="site-browser-bar">
           <div class="site-top-row" id="site-top-row">
             <div class="site-switcher" role="tablist">

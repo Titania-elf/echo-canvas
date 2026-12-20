@@ -70,6 +70,7 @@ const state = {
   workshopMessages: [],
   workshopSessions: [],
   activeWorkshopSessionId: '',
+  siteWorkshopPickMode: false,
   pendingDataCleanAction: '',
   workshopAttachImg: '',
   workshopAttachLabel: '',
@@ -208,7 +209,36 @@ function toggleInspector(forceOpen) {
     ins.classList.toggle('collapsed', !state.inspectorOpen);
   }
 }
-function switchTab(tabName) {
+function renderSiteWorkshopPickBanner() {
+  const banner = $('site-ws-pick-banner');
+  if (banner) {
+    banner.style.display = state.siteWorkshopPickMode ? 'flex' : 'none';
+  }
+}
+
+function setSiteWorkshopPickMode(enabled) {
+  const next = Boolean(enabled);
+  if (state.siteWorkshopPickMode === next) {
+    renderSiteWorkshopPickBanner();
+    return;
+  }
+  state.siteWorkshopPickMode = next;
+  renderSiteWorkshopPickBanner();
+  if (state.siteItems.length) {
+    renderSiteResults();
+  }
+}
+
+function switchTab(tabName, { preserveSitePickMode = false } = {}) {
+  if (tabName !== 'sites' && state.siteWorkshopPickMode) {
+    state.siteWorkshopPickMode = false;
+    renderSiteWorkshopPickBanner();
+    if (state.siteItems.length) renderSiteResults();
+  } else if (tabName === 'sites' && !preserveSitePickMode && state.siteWorkshopPickMode) {
+    state.siteWorkshopPickMode = false;
+    renderSiteWorkshopPickBanner();
+    if (state.siteItems.length) renderSiteResults();
+  }
   state.activeTab = tabName;
   document.querySelectorAll('.tab-panel').forEach((el) => {
     el.classList.toggle('active', el.id === `tab-${tabName}`);
@@ -224,7 +254,10 @@ function switchTab(tabName) {
   if (engineSeg) engineSeg.style.display = tabName === 'studio' ? '' : 'none';
   closeMobileSidebar();
   if (tabName !== 'studio') closeMobileInspector();
-  if (tabName === 'sites' && !state.siteLoadedOnce) loadSitePosts(true);
+  if (tabName === 'sites') {
+    renderSiteWorkshopPickBanner();
+    if (!state.siteLoadedOnce) loadSitePosts(true);
+  }
   if (tabName === 'workshop') { renderWorkshopSelectors(); renderWorkshopMessages(); }
   if (tabName === 'data') renderDataManagement();
 }
@@ -783,10 +816,39 @@ function buildSiteCardHtml(item, idx, isCompact) {
     corner = `★ ${item.score}`;
   }
 
-  return `<div class="site-art-card" data-site-idx="${idx}" ${ratioStyle}>
+  const pickBtnHtml = state.siteWorkshopPickMode
+    ? `<button type="button" class="site-art-pick-btn" data-site-pick="${idx}">选入</button>`
+    : '';
+
+  return `<div class="site-art-card ${state.siteWorkshopPickMode ? 'has-pick-btn' : ''}" data-site-idx="${idx}" ${ratioStyle}>
     <img src="${escapeHtml(imgSrc)}" data-px-url="${item.source === 'pixiv' ? escapeHtml(item.thumbUrl) : ''}" alt="${escapeHtml(item.title)}" loading="lazy" />
     ${corner ? `<span class="site-art-corner">${escapeHtml(corner)}</span>` : ''}
+    ${pickBtnHtml}
   </div>`;
+}
+
+async function pickSiteItemForWorkshop(item, btnEl = null) {
+  if (!item) return;
+  const oldText = btnEl ? btnEl.textContent : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = '载入中…';
+  }
+  try {
+    const dataUrl = item._cachedFullDataUrl
+      || await fetchRemoteImageAsDataUrl(item.fullUrl || item.thumbUrl, item.source, state.settings.sites);
+    item._cachedFullDataUrl = dataUrl;
+    const srcLabel = item.source === 'pixiv' ? 'Pixiv' : item.source === 'pinterest' ? 'Pinterest' : 'Danbooru';
+    setWorkshopReferenceImage(dataUrl, `${srcLabel} · ${item.title || '参考图'}`);
+    showToast('已选入提示词工坊，点「反推并融合」即可');
+  } catch (err) {
+    showToast(`载入图片失败：${err.message || '请稍后重试'}`, 3600);
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = oldText || '选入';
+    }
+  }
 }
 
 function renderSiteResults() {
@@ -816,9 +878,16 @@ function renderSiteResults() {
   }
 
   stage.querySelectorAll('.site-art-card').forEach((card) => {
-    card.addEventListener('click', () => {
+    card.addEventListener('click', (e) => {
+      const pickBtn = e.target.closest?.('.site-art-pick-btn');
       const item = state.siteItems[Number(card.dataset.siteIdx)];
-      if (item) openSiteDetailModal(item);
+      if (!item) return;
+      if (pickBtn) {
+        e.stopPropagation();
+        pickSiteItemForWorkshop(item, pickBtn);
+        return;
+      }
+      openSiteDetailModal(item);
     });
   });
 
@@ -4300,12 +4369,42 @@ function bindEvents() {
     if (!e.target.closest('.ws-skill-wrap')) {
       $('ws-skill-popover')?.classList.remove('open');
     }
+    if (!e.target.closest('#ws-attach-anchor')) {
+      $('ws-attach-anchor')?.classList.remove('open');
+    }
   });
   $('btn-workshop-clear')?.addEventListener('click', () => startNewWorkshopSession({ showFeedback: true }));
   $('btn-ws-open-history')?.addEventListener('click', openWorkshopHistoryModal);
   $('btn-ws-history-new')?.addEventListener('click', () => startNewWorkshopSession({ showFeedback: true }));
   $('ws-history-search')?.addEventListener('input', renderWorkshopHistoryModal);
-  $('btn-ws-attach-img')?.addEventListener('click', () => $('input-ws-image')?.click());
+  $('btn-ws-attach-img')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    $('ws-attach-anchor')?.classList.toggle('open');
+  });
+  $('btn-ws-pick-local')?.addEventListener('click', () => {
+    $('ws-attach-anchor')?.classList.remove('open');
+    $('input-ws-image')?.click();
+  });
+  $('btn-ws-pick-sites')?.addEventListener('click', () => {
+    $('ws-attach-anchor')?.classList.remove('open');
+    state.siteWorkshopPickMode = true;
+    switchTab('sites', { preserveSitePickMode: true });
+    if (state.siteItems.length) renderSiteResults();
+  });
+  $('btn-ws-pick-gallery')?.addEventListener('click', () => {
+    $('ws-attach-anchor')?.classList.remove('open');
+    openAppGalleryImagePicker({
+      title: '从 APP 画册选择参考图',
+      onPick: (dataUrl) => {
+        setWorkshopReferenceImage(dataUrl, '来自 APP 画册的参考图');
+        showToast('已附带画册参考图');
+      },
+    });
+  });
+  $('btn-site-ws-pick-back')?.addEventListener('click', () => {
+    setSiteWorkshopPickMode(false);
+    switchTab('workshop');
+  });
   $('input-ws-image')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
