@@ -69,6 +69,9 @@ export const db = {
   async deleteOC(id) {
     await runTx('ocs', 'readwrite', (s) => s.delete(id));
   },
+  async clearOCs() {
+    await runTx('ocs', 'readwrite', (s) => s.clear());
+  },
 
   async listGallery() {
     const rows = await runTx('gallery', 'readonly', (s) => s.getAll());
@@ -78,7 +81,7 @@ export const db = {
     const now = Date.now();
     const record = {
       id: item.id || `art_${now}_${Math.random().toString(36).slice(2, 7)}`,
-      createdAt: now,
+      createdAt: item.createdAt || now,
       ...item,
     };
     await runTx('gallery', 'readwrite', (s) => s.put(record));
@@ -86,6 +89,9 @@ export const db = {
   },
   async deleteGalleryItem(id) {
     await runTx('gallery', 'readwrite', (s) => s.delete(id));
+  },
+  async clearGallery() {
+    await runTx('gallery', 'readwrite', (s) => s.clear());
   },
 
   async listWorkflows() {
@@ -98,13 +104,16 @@ export const db = {
       id: wf.id || `wf_${now}_${Math.random().toString(36).slice(2, 6)}`,
       name: wf.name || '自定义工作流',
       jsonText: wf.jsonText || '',
-      updatedAt: now,
+      updatedAt: wf.updatedAt || now,
     };
     await runTx('workflows', 'readwrite', (s) => s.put(record));
     return record;
   },
   async deleteWorkflow(id) {
     await runTx('workflows', 'readwrite', (s) => s.delete(id));
+  },
+  async clearWorkflows() {
+    await runTx('workflows', 'readwrite', (s) => s.clear());
   },
 
   async getSetting(key, fallback = null) {
@@ -126,6 +135,7 @@ export const DEFAULT_SETTINGS = {
     keepRefOutfit: false,
   },
   nai: {
+    baseUrl: 'https://image.novelai.net',
     apiKey: '',
     model: 'nai-diffusion-5-full',
     customModelId: '',
@@ -169,6 +179,7 @@ export const DEFAULT_SETTINGS = {
     webhooks: [],
     lastWebhookId: '',
     includePrompt: true,
+    imageFormat: 'original',
   },
   updater: {
     autoCheck: true,

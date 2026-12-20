@@ -331,6 +331,117 @@ export function compressImageFile(file, maxSide = 1024, quality = 0.86) {
 }
 
 /**
+ * 将已有的图片 DataURL 压缩为较轻量的 JPEG，用于工坊对话历史持久化保存
+ */
+export function compressImageDataUrl(dataUrl, maxSide = 960, quality = 0.82) {
+  return new Promise((resolve) => {
+    const src = String(dataUrl || '');
+    if (!src.startsWith('data:image/')) {
+      resolve(src);
+      return;
+    }
+    const img = new Image();
+    img.onerror = () => resolve(src);
+    img.onload = () => {
+      try {
+        let { width, height } = img;
+        if (width > maxSide || height > maxSide) {
+          if (width >= height) {
+            height = Math.round((height * maxSide) / width);
+            width = maxSide;
+          } else {
+            width = Math.round((width * maxSide) / height);
+            height = maxSide;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, width);
+        canvas.height = Math.max(1, height);
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const out = canvas.toDataURL('image/jpeg', quality);
+        resolve(out && out.length < src.length ? out : src);
+      } catch {
+        resolve(src);
+      }
+    };
+    img.src = src;
+  });
+}
+
+function getExtFromMime(mime = '') {
+  const m = String(mime || '').toLowerCase();
+  if (m === 'image/jpeg' || m === 'image/jpg') return 'jpg';
+  if (m === 'image/webp') return 'webp';
+  if (m === 'image/gif') return 'gif';
+  if (m === 'image/avif') return 'avif';
+  return 'png';
+}
+
+/**
+ * 转换分享图片的格式（original 保留原图与原始元数据；jpg / webp 通过 Canvas 重编码剥离 PNG 生图元数据）
+ */
+export function convertImageForShare(dataUrl, format = 'original', baseFileName = `huisheng_${Date.now()}`) {
+  const src = String(dataUrl || '');
+  const origMimeMatch = src.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/i);
+  const origMime = origMimeMatch ? origMimeMatch[1].toLowerCase() : 'image/png';
+  const cleanBase = String(baseFileName || `huisheng_${Date.now()}`).replace(/\.[a-z0-9]+$/i, '');
+
+  if (!format || format === 'original') {
+    const ext = getExtFromMime(origMime);
+    return Promise.resolve({
+      dataUrl: src,
+      mimeType: origMime,
+      ext,
+      fileName: `${cleanBase}.${ext}`,
+    });
+  }
+
+  const targetMime = format === 'webp' ? 'image/webp' : 'image/jpeg';
+  const targetExt = format === 'webp' ? 'webp' : 'jpg';
+  const quality = format === 'webp' ? 0.92 : 0.94;
+
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onerror = () => reject(new Error('图片解码失败，无法转换格式'));
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, img.naturalWidth || img.width);
+        canvas.height = Math.max(1, img.naturalHeight || img.height);
+        const ctx = canvas.getContext('2d');
+        if (targetMime === 'image/jpeg') {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        let outUrl = canvas.toDataURL(targetMime, quality);
+        let actualMime = targetMime;
+        let actualExt = targetExt;
+        // Fallback if WebView doesn't support encoding WebP
+        if (targetMime === 'image/webp' && !outUrl.startsWith('data:image/webp')) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          outUrl = canvas.toDataURL('image/jpeg', 0.94);
+          actualMime = 'image/jpeg';
+          actualExt = 'jpg';
+        }
+        resolve({
+          dataUrl: outUrl,
+          mimeType: actualMime,
+          ext: actualExt,
+          fileName: `${cleanBase}.${actualExt}`,
+        });
+      } catch (err) {
+        reject(err);
+      }
+    };
+    img.src = src;
+  });
+}
+
+/**
  * 格式化 Discord 普通代码块提示词（自动截断在 1950 字符内，防止超限）
  */
 export function formatDiscordPromptBlock(promptText) {

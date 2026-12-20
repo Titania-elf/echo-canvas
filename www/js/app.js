@@ -1,5 +1,5 @@
 import { db, DEFAULT_SETTINGS } from './db.js';
-import { compressImageFile, saveImageToSystemGallery, isNativeAndroid, hasNativeHttp, shareImageToDiscordWebhook, shareImageViaSystem, formatDiscordPromptBlock, consumePendingShare, onIncomingShare, readClipboardText, smartHttpJson } from './native-bridge.js';
+import { compressImageFile, compressImageDataUrl, convertImageForShare, saveImageToSystemGallery, isNativeAndroid, hasNativeHttp, shareImageToDiscordWebhook, shareImageViaSystem, formatDiscordPromptBlock, consumePendingShare, onIncomingShare, readClipboardText, smartHttpJson } from './native-bridge.js';
 import {
   confirmBundleReady,
   getNativeUpdateState,
@@ -15,7 +15,7 @@ import {
   formatBytes,
 } from './updater.js';
 import { reversePromptImage, fetchVisionModels, chatWithAI } from './vision.js';
-import { generateWithNAI } from './engine-nai.js';
+import { generateWithNAI, isCustomNaiEndpoint, DEFAULT_NAI_BASE_URL } from './engine-nai.js';
 import {
   generateWithComfyUI,
   syncComfyEnvironment,
@@ -68,6 +68,9 @@ const state = {
   workshopOutfitId: '',
   workshopKeepRefOutfit: false,
   workshopMessages: [],
+  workshopSessions: [],
+  activeWorkshopSessionId: '',
+  pendingDataCleanAction: '',
   workshopAttachImg: '',
   workshopAttachLabel: '',
   workshopSending: false,
@@ -176,7 +179,7 @@ function applyTheme(theme) {
     : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>';
 }
 
-const PAGE_TITLES = { studio: '创作', workshop: '提示词工坊', ocs: 'OC 档案', sites: '图站', gallery: '画册' };
+const PAGE_TITLES = { studio: '创作', workshop: '提示词工坊', ocs: 'OC 档案', sites: '图站', gallery: '画册', data: '数据管理' };
 function isMobileViewport() { return window.innerWidth <= 820; }
 function closeMobileSidebar() {
   $('app-sidebar')?.classList.remove('mobile-open');
@@ -223,6 +226,7 @@ function switchTab(tabName) {
   if (tabName !== 'studio') closeMobileInspector();
   if (tabName === 'sites' && !state.siteLoadedOnce) loadSitePosts(true);
   if (tabName === 'workshop') { renderWorkshopSelectors(); renderWorkshopMessages(); }
+  if (tabName === 'data') renderDataManagement();
 }
 
 function updateEngineUI() {
@@ -231,7 +235,7 @@ function updateEngineUI() {
   });
   const pill = $('btn-engine-pill');
   if (state.activeEngine === 'nai') {
-    const ready = Boolean(state.settings.nai.apiKey?.trim());
+    const ready = Boolean(state.settings.nai.apiKey?.trim()) || isCustomNaiEndpoint(state.settings.nai.baseUrl);
     pill.textContent = ready ? '已就绪' : '未配置';
     pill.classList.toggle('ok', ready);
   } else {
@@ -1260,7 +1264,7 @@ function renderWorkshopMessages() {
       const m = state.workshopMessages[Number(btn.dataset.wsCopy)];
       if (!m) return;
       const clean = extractPromptFromReply(m.text);
-      state.lastAppCopiedText = clean;
+      rememberAppCopiedText(clean);
       navigator.clipboard?.writeText(clean).then(() => showToast('已复制提示词')).catch(() => {
         const ta = document.createElement('textarea');
         ta.value = clean;
@@ -1312,26 +1316,256 @@ function buildWorkshopSystemPrompt({ isReverse = false } = {}) {
   return parts.join('\n\n');
 }
 
+function persistWorkshopSessions() {
+  return Promise.all([
+    db.setSetting('workshop_sessions', state.workshopSessions).catch(() => {}),
+    db.setSetting('active_workshop_session_id', state.activeWorkshopSessionId || '').catch(() => {}),
+  ]);
+}
+
+function saveSettings() {
+  return db.setSetting('workshop_reverse_prompts', {
+    oc: state.settings.workshopReverseOcPrompt || '',
+    pure: state.settings.workshopReversePurePrompt || '',
+  }).catch(() => {});
+}
+
+function deriveWorkshopSessionTitle(messages = []) {
+  const firstUser = messages.find((m) => m && m.role === 'user');
+  const firstText = String(firstUser?.text || '').replace(/\s+/g, ' ').trim();
+  if (firstText && firstText !== '请分析这张参考图') {
+    return firstText.length > 28 ? `${firstText.slice(0, 28)}…` : firstText;
+  }
+  const firstReply = messages.find((m) => m && m.role === 'assistant' && !m.pending);
+  const replyText = extractPromptFromReply(firstReply?.text || '').replace(/\s+/g, ' ').trim();
+  if (replyText) {
+    return replyText.length > 28 ? `${replyText.slice(0, 28)}…` : replyText;
+  }
+  return firstUser?.imageDataUrl ? '图片反推记录' : '新对话';
+}
+
+function syncCurrentWorkshopSession({ persist = true } = {}) {
+  const cleanMsgs = (state.workshopMessages || [])
+    .filter((m) => m && !m.pending)
+    .map((m) => ({
+      role: m.role,
+      text: String(m.text || ''),
+      imageDataUrl: m.imageDataUrl || '',
+      fusedOc: Boolean(m.fusedOc),
+      ts: m.ts || Date.now(),
+    }));
+
+  if (!cleanMsgs.length) return;
+
+  const now = Date.now();
+  let session = state.workshopSessions.find((s) => s.id === state.activeWorkshopSessionId);
+  if (!session) {
+    session = {
+      id: `ws_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      title: deriveWorkshopSessionTitle(cleanMsgs),
+      customTitle: false,
+      createdAt: cleanMsgs[0]?.ts || now,
+      updatedAt: now,
+      ocId: state.workshopOcId || '',
+      outfitId: state.workshopOutfitId || '',
+      skillId: state.workshopSkillId || '',
+      keepRefOutfit: Boolean(state.workshopKeepRefOutfit),
+      messages: cleanMsgs,
+    };
+    state.workshopSessions.unshift(session);
+    state.activeWorkshopSessionId = session.id;
+  } else {
+    session.messages = cleanMsgs;
+    session.updatedAt = now;
+    session.ocId = state.workshopOcId || '';
+    session.outfitId = state.workshopOutfitId || '';
+    session.skillId = state.workshopSkillId || '';
+    session.keepRefOutfit = Boolean(state.workshopKeepRefOutfit);
+    if (!session.customTitle) {
+      session.title = deriveWorkshopSessionTitle(cleanMsgs);
+    }
+    state.workshopSessions = [
+      session,
+      ...state.workshopSessions.filter((s) => s.id !== session.id),
+    ];
+  }
+
+  if (persist) persistWorkshopSessions();
+}
+
+function startNewWorkshopSession({ showFeedback = true } = {}) {
+  if (state.workshopSending) {
+    showToast('AI 正在回复中，请稍候再新建对话');
+    return;
+  }
+  if (state.workshopMessages.some((m) => !m.pending)) {
+    syncCurrentWorkshopSession({ persist: true });
+  }
+  state.activeWorkshopSessionId = '';
+  state.workshopMessages = [];
+  db.setSetting('active_workshop_session_id', '').catch(() => {});
+  renderWorkshopMessages();
+  if ($('modal-ws-history')?.style.display === 'flex') {
+    $('modal-ws-history').style.display = 'none';
+  }
+  if (showFeedback) showToast('已归档并开启新对话');
+}
+
+function loadWorkshopSession(sessionId, { closeModal = true } = {}) {
+  if (state.workshopSending) {
+    showToast('AI 正在回复中，请稍候切换会话');
+    return;
+  }
+  const target = state.workshopSessions.find((s) => s.id === sessionId);
+  if (!target) return;
+  if (state.workshopMessages.some((m) => !m.pending)) {
+    syncCurrentWorkshopSession({ persist: false });
+  }
+  state.activeWorkshopSessionId = target.id;
+  state.workshopMessages = Array.isArray(target.messages) ? structuredClone(target.messages) : [];
+  if (target.ocId && state.ocs.some((o) => o.id === target.ocId)) {
+    state.workshopOcId = target.ocId;
+    const oc = state.ocs.find((o) => o.id === target.ocId);
+    state.workshopOutfitId = oc?.outfits?.some((f) => f.id === target.outfitId)
+      ? target.outfitId
+      : (oc?.outfits?.[0]?.id || '');
+  } else {
+    state.workshopOcId = '';
+    state.workshopOutfitId = '';
+  }
+  state.workshopSkillId = target.skillId && state.promptSkills.some((s) => s.id === target.skillId) ? target.skillId : '';
+  state.workshopKeepRefOutfit = Boolean(target.keepRefOutfit);
+  if ($('chk-ws-keep-ref-outfit')) $('chk-ws-keep-ref-outfit').checked = state.workshopKeepRefOutfit;
+
+  persistWorkshopSessions();
+  renderWorkshopSelectors();
+  renderWorkshopMessages();
+  if (closeModal && $('modal-ws-history')) $('modal-ws-history').style.display = 'none';
+}
+
+function formatShortTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const pad = (n) => String(n).padStart(2, '0');
+  const now = new Date();
+  const sameYear = d.getFullYear() === now.getFullYear();
+  return sameYear
+    ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+    : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function openWorkshopHistoryModal() {
+  if ($('ws-history-search')) $('ws-history-search').value = '';
+  renderWorkshopHistoryModal();
+  $('modal-ws-history').style.display = 'flex';
+}
+
+function renderWorkshopHistoryModal() {
+  const listEl = $('ws-history-list');
+  if (!listEl) return;
+  const kw = ($('ws-history-search')?.value || '').trim().toLowerCase();
+  const sessions = (state.workshopSessions || []).filter((s) => {
+    if (!kw) return true;
+    const inTitle = String(s.title || '').toLowerCase().includes(kw);
+    const inMsgs = (s.messages || []).some((m) => String(m.text || '').toLowerCase().includes(kw));
+    return inTitle || inMsgs;
+  });
+
+  if (!sessions.length) {
+    listEl.innerHTML = `<div class="empty-state">${kw ? '没有匹配的历史记录' : '还没有保存的工坊对话，发送参考图反推或对话后会自动留档。'}</div>`;
+    return;
+  }
+
+  listEl.innerHTML = sessions.map((s) => {
+    const msgs = Array.isArray(s.messages) ? s.messages : [];
+    const firstImg = msgs.find((m) => m.imageDataUrl)?.imageDataUrl || '';
+    const imgCount = msgs.filter((m) => m.imageDataUrl).length;
+    const lastReply = [...msgs].reverse().find((m) => m.role === 'assistant')?.text
+      || [...msgs].reverse().find((m) => m.text)?.text
+      || '';
+    const snippet = extractPromptFromReply(lastReply).replace(/\s+/g, ' ').trim() || '暂无回复内容';
+    const isAct = s.id === state.activeWorkshopSessionId;
+    const ocName = s.ocId ? (state.ocs.find((o) => o.id === s.ocId)?.name || '') : '';
+    const thumbHtml = firstImg
+      ? `<img class="ws-history-thumb" src="${escapeHtml(firstImg)}" alt="参考图" />`
+      : `<div class="ws-history-thumb placeholder">💬</div>`;
+    return `<div class="ws-history-card ${isAct ? 'active' : ''}" data-ws-sid="${escapeHtml(s.id)}">
+      ${thumbHtml}
+      <div class="ws-history-main">
+        <div class="ws-history-head">
+          <div class="ws-history-title">${escapeHtml(s.title || '未命名会话')}</div>
+          ${isAct ? '<span class="meta-tag">当前</span>' : ''}
+        </div>
+        <div class="ws-history-snippet">${escapeHtml(snippet)}</div>
+        <div class="ws-history-meta">
+          <span>${msgs.length} 条消息</span>
+          ${imgCount ? `<span>· ${imgCount} 张参考图</span>` : ''}
+          ${ocName ? `<span>· OC: ${escapeHtml(ocName)}</span>` : ''}
+          <span>· ${escapeHtml(formatShortTime(s.updatedAt || s.createdAt))}</span>
+        </div>
+        <div class="ws-history-actions">
+          <button type="button" class="btn-primary sm btn-ws-hist-open">${isAct ? '继续查看' : '打开'}</button>
+          <button type="button" class="btn-soft sm btn-ws-hist-rename">重命名</button>
+          <button type="button" class="btn-danger-ghost sm btn-ws-hist-del">删除</button>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+
+  listEl.querySelectorAll('.ws-history-card').forEach((card) => {
+    const sid = card.dataset.wsSid || '';
+    const sess = state.workshopSessions.find((x) => x.id === sid);
+    if (!sess) return;
+    card.querySelector('.btn-ws-hist-open')?.addEventListener('click', () => loadWorkshopSession(sid, { closeModal: true }));
+    card.querySelector('.btn-ws-hist-rename')?.addEventListener('click', async () => {
+      const next = window.prompt('输入新的会话标题', sess.title || '');
+      if (next === null) return;
+      const trimmed = next.trim();
+      if (!trimmed) return;
+      sess.title = trimmed;
+      sess.customTitle = true;
+      await persistWorkshopSessions();
+      renderWorkshopHistoryModal();
+      showToast('已更新会话标题');
+    });
+    card.querySelector('.btn-ws-hist-del')?.addEventListener('click', async () => {
+      state.workshopSessions = state.workshopSessions.filter((x) => x.id !== sid);
+      if (state.activeWorkshopSessionId === sid) {
+        state.activeWorkshopSessionId = '';
+        state.workshopMessages = [];
+        renderWorkshopMessages();
+      }
+      await persistWorkshopSessions();
+      renderWorkshopHistoryModal();
+      if (state.activeTab === 'data') renderDataManagement();
+      showToast('已删除该历史会话');
+    });
+  });
+}
+
 async function sendWorkshopMessage(opts = {}) {
   if (state.workshopSending) return;
   const isReverse = Boolean(opts && opts.isReverse);
   const input = $('input-ws-message');
   const rawText = (input?.value || '').trim();
-  const img = state.workshopAttachImg || '';
-  if (!rawText && !img) return;
+  const rawImg = state.workshopAttachImg || '';
+  if (!rawText && !rawImg) return;
 
   const oc = getWorkshopOc();
   const userText = rawText || (isReverse
     ? (oc ? `请反推这张参考图，并自然融合到「${oc.name}」身上` : '请反推这张参考图的完整提示词')
     : '请分析这张参考图');
 
-  state.workshopMessages.push({ role: 'user', text: userText, imageDataUrl: img });
+  const storedImg = rawImg ? await compressImageDataUrl(rawImg, 960, 0.82) : '';
+  state.workshopMessages.push({ role: 'user', text: userText, imageDataUrl: storedImg, ts: Date.now() });
   if (input) { input.value = ''; input.style.height = ''; }
   state.workshopAttachImg = '';
   state.workshopAttachLabel = '';
   if ($('ws-attach-preview')) $('ws-attach-preview').style.display = 'none';
 
-  const pendingMsg = { role: 'assistant', text: isReverse ? '正在反推并融合提示词…' : '正在思考…', pending: true, fusedOc: Boolean(oc) };
+  syncCurrentWorkshopSession({ persist: true });
+
+  const pendingMsg = { role: 'assistant', text: isReverse ? '正在反推并融合提示词…' : '正在思考…', pending: true, fusedOc: Boolean(oc), ts: Date.now() };
   state.workshopMessages.push(pendingMsg);
   renderWorkshopMessages();
 
@@ -1343,10 +1577,12 @@ async function sendWorkshopMessage(opts = {}) {
     const reply = await chatWithAI({
       visionConfig: state.settings.vision,
       messages: history,
-      systemPrompt: buildWorkshopSystemPrompt({ isReverse: isReverse || Boolean(img) }),
+      systemPrompt: buildWorkshopSystemPrompt({ isReverse: isReverse || Boolean(storedImg) }),
     });
     pendingMsg.text = reply;
     pendingMsg.pending = false;
+    pendingMsg.ts = Date.now();
+    syncCurrentWorkshopSession({ persist: true });
   } catch (err) {
     state.workshopMessages = state.workshopMessages.filter((m) => m !== pendingMsg);
     showToast(err.message || '发送失败，请检查 AI 接口配置', 3800);
@@ -1687,10 +1923,27 @@ function openSkillEditor(skill = null) {
 }
 function ensureDiscordSettings() {
   if (!state.settings.discord || typeof state.settings.discord !== 'object') {
-    state.settings.discord = { webhooks: [], lastWebhookId: '', includePrompt: true };
+    state.settings.discord = { webhooks: [], lastWebhookId: '', includePrompt: true, imageFormat: 'original' };
   }
   if (!Array.isArray(state.settings.discord.webhooks)) state.settings.discord.webhooks = [];
+  if (!['original', 'jpg', 'webp'].includes(state.settings.discord.imageFormat)) {
+    state.settings.discord.imageFormat = 'original';
+  }
   return state.settings.discord;
+}
+
+function renderDiscordFormatSelector() {
+  const dc = ensureDiscordSettings();
+  const fmt = dc.imageFormat || 'original';
+  document.querySelectorAll('#dc-format-group [data-dc-fmt]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.dcFmt === fmt);
+  });
+  const hint = $('dc-format-hint');
+  if (hint) {
+    if (fmt === 'jpg') hint.textContent = '重编码为 JPG，自动剥离内嵌元数据';
+    else if (fmt === 'webp') hint.textContent = '重编码为轻量 WebP，自动剥离内嵌元数据';
+    else hint.textContent = '保留原始文件与内嵌生图元数据';
+  }
 }
 
 function renderDiscordWebhooksSettings() {
@@ -1779,6 +2032,7 @@ function openDiscordShareModal(art) {
   $('dc-share-title').textContent = art.ocName ? `${art.ocName} · 作品` : '当前生成作品';
   $('dc-share-meta').textContent = `${art.width || ''}×${art.height || ''} · ${art.engine === 'comfy' ? 'ComfyUI' : 'NovelAI'}`;
   $('dc-include-prompt').checked = dc.includePrompt !== false;
+  renderDiscordFormatSelector();
   renderDiscordShareChannels();
   $('modal-discord-share').style.display = 'flex';
 }
@@ -1790,6 +2044,7 @@ function openSettingsModal(defaultSubTab = 'vision') {
   $('set-vision-key').value = s.vision.apiKey || '';
   renderVisionModelSelect(s.vision.cachedModels || [], s.vision.model || '');
 
+  if ($('set-nai-url')) $('set-nai-url').value = s.nai.baseUrl || DEFAULT_NAI_BASE_URL;
   $('set-nai-key').value = s.nai.apiKey || '';
   $('set-comfy-url').value = s.comfy.serverUrl || '';
 
@@ -4009,9 +4264,9 @@ function bindEvents() {
       return;
     }
     try {
+      rememberAppCopiedText(clean);
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        state.lastAppCopiedText = clean;
-      await navigator.clipboard.writeText(clean);
+        await navigator.clipboard.writeText(clean);
       } else {
         throw new Error('fallback');
       }
@@ -4046,11 +4301,10 @@ function bindEvents() {
       $('ws-skill-popover')?.classList.remove('open');
     }
   });
-  $('btn-workshop-clear')?.addEventListener('click', () => {
-    state.workshopMessages = [];
-    renderWorkshopMessages();
-    showToast('已开始新对话');
-  });
+  $('btn-workshop-clear')?.addEventListener('click', () => startNewWorkshopSession({ showFeedback: true }));
+  $('btn-ws-open-history')?.addEventListener('click', openWorkshopHistoryModal);
+  $('btn-ws-history-new')?.addEventListener('click', () => startNewWorkshopSession({ showFeedback: true }));
+  $('ws-history-search')?.addEventListener('input', renderWorkshopHistoryModal);
   $('btn-ws-attach-img')?.addEventListener('click', () => $('input-ws-image')?.click());
   $('input-ws-image')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
@@ -4230,6 +4484,15 @@ function bindEvents() {
     persistSettings();
   });
 
+  document.querySelectorAll('#dc-format-group [data-dc-fmt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const dc = ensureDiscordSettings();
+      dc.imageFormat = btn.dataset.dcFmt || 'original';
+      renderDiscordFormatSelector();
+      persistSettings();
+    });
+  });
+
   $('btn-dc-goto-settings')?.addEventListener('click', () => {
     $('modal-discord-share').style.display = 'none';
     openSettingsModal('discord');
@@ -4268,20 +4531,23 @@ function bindEvents() {
     const btn = $('btn-dc-webhook-send');
     const includePrompt = Boolean($('dc-include-prompt')?.checked);
     const promptText = art.positivePrompt || art.scenePrompt || '';
-    const fileName = `huisheng_${art.seed || Date.now()}.png`;
+    const fmt = dc.imageFormat || 'original';
+    const baseName = `huisheng_${art.seed || Date.now()}`;
     btn.disabled = true;
     const oldText = btn.textContent;
-    btn.textContent = '发送中...';
+    btn.textContent = fmt === 'original' ? '发送中...' : '转换并发送中...';
     try {
+      const converted = await convertImageForShare(art.imageDataUrl, fmt, baseName);
       await shareImageToDiscordWebhook({
         webhookUrl: wh.url,
-        dataUrl: art.imageDataUrl,
-        fileName,
+        dataUrl: converted.dataUrl,
+        fileName: converted.fileName,
         promptText,
         includePrompt,
       });
       $('modal-discord-share').style.display = 'none';
-      showToast(`已发送到 #${wh.name}${includePrompt ? '（含提示词）' : ''}`);
+      const fmtTag = fmt === 'original' ? '' : ` · ${converted.ext.toUpperCase()}`;
+      showToast(`已发送到 #${wh.name}${fmtTag}${includePrompt ? '（含提示词）' : ''}`);
     } catch (err) {
       showToast(err.message || '发送到 Discord 失败', 3800);
     } finally {
@@ -4293,11 +4559,14 @@ function bindEvents() {
   $('btn-dc-system-share')?.addEventListener('click', async () => {
     const art = state.sharingArt;
     if (!art) return;
+    const dc = ensureDiscordSettings();
+    const fmt = dc.imageFormat || 'original';
     const includePrompt = Boolean($('dc-include-prompt')?.checked);
     const promptText = art.positivePrompt || art.scenePrompt || '';
     const block = includePrompt ? formatDiscordPromptBlock(promptText) : '';
-    const fileName = `huisheng_${art.seed || Date.now()}.png`;
+    const baseName = `huisheng_${art.seed || Date.now()}`;
     if (block) {
+      rememberAppCopiedText(block);
       try {
         if (navigator.clipboard && navigator.clipboard.writeText) {
           await navigator.clipboard.writeText(block);
@@ -4307,13 +4576,15 @@ function bindEvents() {
       }
     }
     try {
+      const converted = await convertImageForShare(art.imageDataUrl, fmt, baseName);
       await shareImageViaSystem({
-        dataUrl: art.imageDataUrl,
-        fileName,
+        dataUrl: converted.dataUrl,
+        fileName: converted.fileName,
         text: block,
       });
       $('modal-discord-share').style.display = 'none';
-      showToast(block ? '已呼出系统分享，提示词也已顺手复制' : '已呼出系统分享');
+      const fmtTag = fmt === 'original' ? '' : `（${converted.ext.toUpperCase()} 去元数据）`;
+      showToast(block ? `已呼出系统分享${fmtTag}，提示词已顺手复制` : `已呼出系统分享${fmtTag}`);
     } catch (err) {
       if (err?.name === 'AbortError') return;
       showToast(err.message || '呼出系统分享失败', 3600);
@@ -4888,6 +5159,7 @@ function bindEvents() {
     };
     state.settings.nai = {
       ...state.settings.nai,
+      baseUrl: ($('set-nai-url')?.value || '').trim() || DEFAULT_NAI_BASE_URL,
       apiKey: $('set-nai-key').value.trim(),
     };
     state.settings.comfy = {
@@ -5069,39 +5341,129 @@ function openIncomingShareImageModal(dataUrl, sourceLabel = '外部图片') {
   $('modal-incoming-share').style.display = 'flex';
 }
 
-async function handleIncomingSharePayload(payload) {
-  if (!payload || !payload.type) return;
-  if (payload.type === 'image' && payload.dataUrl) {
-    openIncomingShareImageModal(payload.dataUrl, '外部应用');
-    return;
+const LAST_SEEN_CLIP_KEY = 'echo_last_seen_clip_v1';
+const LAST_HANDLED_SHARE_KEY = 'echo_last_handled_share_v1';
+const activeShareSignatures = new Set();
+
+function loadLastSeenClipText() {
+  try {
+    return localStorage.getItem(LAST_SEEN_CLIP_KEY) || '';
+  } catch {
+    return '';
   }
-  if (payload.type === 'text' && payload.text) {
-    const raw = String(payload.text).trim();
+}
+
+function rememberSeenClipboardText(text) {
+  const val = String(text || '').trim();
+  if (!val) return;
+  state.lastSeenClipText = val;
+  try {
+    localStorage.setItem(LAST_SEEN_CLIP_KEY, val.slice(0, 4000));
+  } catch {}
+}
+
+function rememberAppCopiedText(text) {
+  const val = String(text || '').trim();
+  if (!val) return;
+  state.lastAppCopiedText = val;
+  rememberSeenClipboardText(val);
+}
+
+function computeIncomingShareSignature(payload) {
+  if (!payload || !payload.type) return '';
+  if (payload.type === 'text') {
+    const raw = String(payload.text || '').trim();
     const pinUrl = extractPinterestPinUrl(raw);
-    if (pinUrl) {
-      showToast('正在解析 Pinterest 图片...', 3000);
-      try {
-        const res = await resolvePinterestPinImage(pinUrl);
-        openIncomingShareImageModal(res.dataUrl, ' Pinterest ');
-      } catch (err) {
-        showToast(`解析 Pinterest 图片失败：${err.message || '请稍后重试'}`, 3800);
-      }
+    return pinUrl ? `pin:${pinUrl}` : `text:${raw.slice(0, 400)}`;
+  }
+  if (payload.type === 'image') {
+    const d = String(payload.dataUrl || '');
+    return `img:${d.length}:${d.slice(0, 96)}:${d.slice(-64)}`;
+  }
+  return '';
+}
+
+function readLastHandledShare() {
+  try {
+    const raw = localStorage.getItem(LAST_HANDLED_SHARE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastHandledShare(sig) {
+  if (!sig) return;
+  try {
+    localStorage.setItem(LAST_HANDLED_SHARE_KEY, JSON.stringify({ sig, ts: Date.now() }));
+  } catch {}
+}
+
+function looksLikeImagePrompt(raw, clean) {
+  if (!clean || clean.length < 10) return false;
+  if (/https?:\/\/\S+/i.test(clean)) return false;
+  if (/```(?:[a-zA-Z0-9_-]+)?\s*\n[\s\S]*?```/.test(raw)) return true;
+  if (/<lora:[^>]+>/i.test(clean)) return true;
+  if (/\b(?:masterpiece|best quality|highres|1girl|1boy|solo|artist:|amazing quality|very aesthetic)\b/i.test(clean)) return true;
+  const commaParts = clean.split(',').map((s) => s.trim()).filter(Boolean);
+  if (commaParts.length >= 3) {
+    const asciiTagged = commaParts.filter((p) => /[a-zA-Z]{2,}/.test(p) && p.length <= 60).length;
+    if (asciiTagged >= 3) return true;
+  }
+  return false;
+}
+
+async function handleIncomingSharePayload(payload, { fromPending = false } = {}) {
+  if (!payload || !payload.type) return;
+  const sig = computeIncomingShareSignature(payload);
+  if (sig) {
+    if (activeShareSignatures.has(sig)) return;
+    const last = readLastHandledShare();
+    if (last && last.sig === sig) {
+      if (fromPending) return;
+      if (Date.now() - Number(last.ts || 0) < 6000) return;
+    }
+    activeShareSignatures.add(sig);
+    writeLastHandledShare(sig);
+  }
+
+  try {
+    if (payload.type === 'image' && payload.dataUrl) {
+      openIncomingShareImageModal(payload.dataUrl, '外部应用');
       return;
     }
+    if (payload.type === 'text' && payload.text) {
+      const raw = String(payload.text).trim();
+      rememberSeenClipboardText(raw);
+      const pinUrl = extractPinterestPinUrl(raw);
+      if (pinUrl) {
+        showToast('正在解析 Pinterest 图片...', 3000);
+        try {
+          const res = await resolvePinterestPinImage(pinUrl);
+          openIncomingShareImageModal(res.dataUrl, ' Pinterest ');
+        } catch (err) {
+          showToast(`解析 Pinterest 图片失败：${err.message || '请稍后重试'}`, 3800);
+        }
+        return;
+      }
 
-    const clean = extractPromptFromReply(raw);
-    if (!clean) return;
-    if (state.shareAutoGenerate) {
-      applyPromptToStudio(clean, { autoGenerate: true, toastMsg: '已收到提示词并开始绘制' });
-    } else {
-      openIncomingShareTextModal(clean);
+      const clean = extractPromptFromReply(raw);
+      if (!clean) return;
+      if (state.shareAutoGenerate) {
+        applyPromptToStudio(clean, { autoGenerate: true, toastMsg: '已收到提示词并开始绘制' });
+      } else {
+        openIncomingShareTextModal(clean);
+      }
     }
+  } finally {
+    if (sig) activeShareSignatures.delete(sig);
   }
 }
 
 function hideClipboardPromptBar() {
   const bar = $('clipboard-prompt-bar');
   if (bar) bar.style.display = 'none';
+  if (state.pendingClipPrompt) rememberSeenClipboardText(state.pendingClipPrompt);
   state.pendingClipPrompt = '';
 }
 
@@ -5113,17 +5475,23 @@ function scheduleClipboardCheck() {
     if (modalOpen) return;
     const raw = (await readClipboardText()).trim();
     if (!raw || raw.length < 12) return;
-    if (raw === state.lastSeenClipText || raw === state.lastAppCopiedText) return;
-
-    const clean = extractPromptFromReply(raw);
-    if (!clean || clean.length < 10) return;
-    if (clean === state.lastAppCopiedText || clean === ($('input-scene-tags')?.value || '').trim()) {
+    const persistedSeen = state.lastSeenClipText || loadLastSeenClipText();
+    if (raw === persistedSeen || raw === state.lastAppCopiedText) {
       state.lastSeenClipText = raw;
       return;
     }
-    if (/^https?:\/\/\S+$/i.test(clean)) return;
 
-    state.lastSeenClipText = raw;
+    const clean = extractPromptFromReply(raw);
+    if (!looksLikeImagePrompt(raw, clean)) {
+      rememberSeenClipboardText(raw);
+      return;
+    }
+    if (clean === state.lastAppCopiedText || clean === ($('input-scene-tags')?.value || '').trim()) {
+      rememberSeenClipboardText(raw);
+      return;
+    }
+
+    rememberSeenClipboardText(raw);
     state.pendingClipPrompt = clean;
     const previewEl = $('clip-prompt-preview');
     if (previewEl) previewEl.textContent = clean.replace(/\s+/g, ' ');
@@ -6080,6 +6448,546 @@ function bindImageZoomEvents() {
   });
 }
 
+/* ==================== 数据管理中心（存储统计 / 备份恢复 / 分类清理） ==================== */
+function estimateJsonBytes(value) {
+  try {
+    const str = JSON.stringify(value ?? null);
+    return new Blob([str]).size;
+  } catch {
+    return 0;
+  }
+}
+
+function mergeById(existing = [], incoming = []) {
+  const map = new Map();
+  for (const item of existing) {
+    if (item && item.id) map.set(item.id, item);
+  }
+  for (const item of incoming) {
+    if (!item) continue;
+    const id = item.id || `imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    map.set(id, { ...item, id });
+  }
+  return [...map.values()];
+}
+
+function computeDataStats() {
+  const galleryBytes = estimateJsonBytes(state.gallery);
+  const wsBytes = estimateJsonBytes(state.workshopSessions);
+  const wsMsgCount = (state.workshopSessions || []).reduce((acc, s) => acc + (Array.isArray(s.messages) ? s.messages.length : 0), 0);
+  const wsImgCount = (state.workshopSessions || []).reduce((acc, s) => acc + (Array.isArray(s.messages) ? s.messages.filter((m) => m.imageDataUrl).length : 0), 0);
+  const ocBytes = estimateJsonBytes(state.ocs);
+  const presetBundle = {
+    naiRecipes: state.naiRecipes,
+    enginePresets: state.enginePresets,
+    canvasSizePresets: state.canvasSizePresets,
+  };
+  const presetBytes = estimateJsonBytes(presetBundle);
+  const wfSkillBundle = {
+    workflows: state.workflows,
+    promptSkills: state.promptSkills,
+    reverseOc: state.settings.workshopReverseOcPrompt || '',
+    reversePure: state.settings.workshopReversePurePrompt || '',
+  };
+  const wfSkillBytes = estimateJsonBytes(wfSkillBundle);
+  const configBundle = {
+    vision: state.settings.vision,
+    nai: state.settings.nai,
+    comfy: state.settings.comfy,
+    sites: state.settings.sites,
+    discord: state.settings.discord,
+    pinterestBoards: state.pinterestBoards,
+    echoBridge: state.echoBridge,
+  };
+  const configBytes = estimateJsonBytes(configBundle);
+
+  const items = [
+    {
+      key: 'gallery',
+      label: '画册成图',
+      detail: `${state.gallery.length} 张作品`,
+      bytes: galleryBytes,
+    },
+    {
+      key: 'workshop',
+      label: '工坊对话历史',
+      detail: `${state.workshopSessions.length} 条会话 · ${wsMsgCount} 条消息${wsImgCount ? ` / ${wsImgCount} 张图` : ''}`,
+      bytes: wsBytes,
+    },
+    {
+      key: 'ocs',
+      label: 'OC 档案库',
+      detail: `${state.ocs.length} 个角色`,
+      bytes: ocBytes,
+    },
+    {
+      key: 'presets',
+      label: '配方、方案与尺寸模板',
+      detail: `${state.naiRecipes.length} 配方 · ${state.enginePresets.length} 方案 · ${state.canvasSizePresets.length} 尺寸`,
+      bytes: presetBytes,
+    },
+    {
+      key: 'workflows',
+      label: '工作流与提示词技能',
+      detail: `${state.workflows.length} 工作流 · ${state.promptSkills.length} 技能`,
+      bytes: wfSkillBytes,
+    },
+    {
+      key: 'config',
+      label: '接口、图站与联动配置',
+      detail: `${state.pinterestBoards.length} 公开画板 · ${(state.settings.discord?.webhooks || []).length} DC 频道`,
+      bytes: configBytes,
+    },
+  ];
+  const totalBytes = items.reduce((sum, x) => sum + x.bytes, 0);
+  return { items, totalBytes, wsImgCount };
+}
+
+function renderDataManagement() {
+  const listEl = $('data-stat-list');
+  if (!listEl) return;
+  const { items, totalBytes, wsImgCount } = computeDataStats();
+
+  if ($('data-total-badge')) $('data-total-badge').textContent = `总计 ${formatBytes(totalBytes)}`;
+  if ($('data-total-sub')) $('data-total-sub').textContent = `当前本地核心数据约占用 ${formatBytes(totalBytes)}，可随时导出备份或手动清理`;
+  if ($('data-storage-summary')) {
+    $('data-storage-summary').textContent = `共统计 6 类本地数据，约占 ${formatBytes(totalBytes)}`;
+  }
+
+  const maxBytes = Math.max(1, totalBytes);
+  listEl.innerHTML = items.map((item) => {
+    const pct = Math.min(100, Math.max(item.bytes > 0 ? 4 : 0, Math.round((item.bytes / maxBytes) * 100)));
+    return `<div class="data-stat-item">
+      <div class="data-stat-top">
+        <span class="data-stat-label">${escapeHtml(item.label)}</span>
+        <span class="data-stat-size">${escapeHtml(formatBytes(item.bytes))}</span>
+      </div>
+      <div class="data-stat-detail">${escapeHtml(item.detail)}</div>
+      <div class="data-stat-bar"><div class="data-stat-bar-fill" style="width:${pct}%;"></div></div>
+    </div>`;
+  }).join('');
+
+  if ($('data-clean-ws-meta')) {
+    const wsItem = items.find((x) => x.key === 'workshop');
+    $('data-clean-ws-meta').textContent = `${state.workshopSessions.length} 条会话${wsImgCount ? `（含 ${wsImgCount} 张参考图）` : ''} · ${formatBytes(wsItem?.bytes || 0)}`;
+  }
+  if ($('data-clean-gal-meta')) {
+    const galItem = items.find((x) => x.key === 'gallery');
+    $('data-clean-gal-meta').textContent = `${state.gallery.length} 张作品 · ${formatBytes(galItem?.bytes || 0)}`;
+  }
+
+  if (navigator.storage?.estimate) {
+    navigator.storage.estimate().then((est) => {
+      if (!$('data-storage-summary') || !est?.quota) return;
+      const used = Number(est.usage || totalBytes);
+      $('data-storage-summary').textContent = `数据约 ${formatBytes(totalBytes)} · 浏览器容器已用 ${formatBytes(used)} / 可用上限 ${formatBytes(est.quota)}`;
+    }).catch(() => {});
+  }
+}
+
+function buildBackupPayload() {
+  const incOcs = Boolean($('chk-exp-ocs')?.checked);
+  const incPresets = Boolean($('chk-exp-presets')?.checked);
+  const incWorkflows = Boolean($('chk-exp-workflows')?.checked);
+  const incBoards = Boolean($('chk-exp-boards')?.checked);
+  const incWorkshop = Boolean($('chk-exp-workshop')?.checked);
+  const incGallery = Boolean($('chk-exp-gallery')?.checked);
+  const incSecrets = Boolean($('chk-exp-secrets')?.checked);
+
+  const categories = [];
+  const data = {};
+
+  if (incOcs) {
+    categories.push('ocs');
+    data.ocs = state.ocs;
+  }
+  if (incPresets) {
+    categories.push('presets');
+    data.naiRecipes = state.naiRecipes;
+    data.enginePresets = state.enginePresets;
+    data.canvasSizePresets = state.canvasSizePresets;
+  }
+  if (incWorkflows) {
+    categories.push('workflows');
+    data.workflows = state.workflows;
+    data.promptSkills = state.promptSkills;
+    data.defaultVisionSkillId = state.defaultVisionSkillId || '';
+    data.workshopReverseOcPrompt = state.settings.workshopReverseOcPrompt || '';
+    data.workshopReversePurePrompt = state.settings.workshopReversePurePrompt || '';
+  }
+  if (incBoards) {
+    categories.push('boards');
+    data.pinterestBoards = state.pinterestBoards;
+  }
+  if (incWorkshop) {
+    categories.push('workshop');
+    data.workshopSessions = state.workshopSessions;
+  }
+  if (incGallery) {
+    categories.push('gallery');
+    data.gallery = state.gallery;
+  }
+  if (incSecrets) {
+    categories.push('secrets');
+    data.secrets = {
+      vision: state.settings.vision,
+      naiBaseUrl: state.settings.nai.baseUrl || DEFAULT_NAI_BASE_URL,
+      naiApiKey: state.settings.nai.apiKey || '',
+      comfyServerUrl: state.settings.comfy.serverUrl || '',
+      sites: state.settings.sites,
+      discord: state.settings.discord,
+      echoBridge: state.echoBridge,
+    };
+  }
+
+  return {
+    app: 'echo-canvas',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    categories,
+    data,
+  };
+}
+
+async function exportJsonFile(fileName, jsonText) {
+  const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+  if (isNativeAndroid() && typeof navigator.share === 'function' && typeof File !== 'undefined') {
+    try {
+      const file = new File([blob], fileName, { type: 'application/json' });
+      if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: fileName });
+        return 'shared';
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return 'cancelled';
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  return 'downloaded';
+}
+
+async function importBackupData(rawObj, mode = 'merge') {
+  if (!rawObj || typeof rawObj !== 'object') {
+    throw new Error('备份文件格式无效');
+  }
+  const isOverwrite = mode === 'overwrite';
+  const payload = rawObj.app === 'echo-canvas' && rawObj.data && typeof rawObj.data === 'object'
+    ? rawObj.data
+    : rawObj;
+  const restored = [];
+
+  if (Array.isArray(payload.ocs)) {
+    if (isOverwrite) await db.clearOCs();
+    for (const oc of payload.ocs) {
+      if (oc && typeof oc === 'object') await db.saveOC(oc);
+    }
+    state.ocs = await db.listOCs();
+    if (state.selectedOcId && !state.ocs.some((o) => o.id === state.selectedOcId)) {
+      state.selectedOcId = state.ocs[0]?.id || null;
+      state.selectedOutfitId = state.ocs[0]?.outfits?.[0]?.id || null;
+    }
+    restored.push(`OC ${payload.ocs.length} 个`);
+  }
+
+  if (Array.isArray(payload.naiRecipes)) {
+    state.naiRecipes = isOverwrite ? structuredClone(payload.naiRecipes) : mergeById(state.naiRecipes, payload.naiRecipes);
+    await persistNaiRecipes();
+    restored.push(`NAI 配方 ${payload.naiRecipes.length} 个`);
+  }
+
+  if (Array.isArray(payload.enginePresets)) {
+    state.enginePresets = isOverwrite ? structuredClone(payload.enginePresets) : mergeById(state.enginePresets, payload.enginePresets);
+    await persistEnginePresets();
+    restored.push(`常用方案 ${payload.enginePresets.length} 个`);
+  }
+
+  if (Array.isArray(payload.canvasSizePresets)) {
+    state.canvasSizePresets = isOverwrite ? structuredClone(payload.canvasSizePresets) : mergeById(state.canvasSizePresets, payload.canvasSizePresets);
+    await persistCanvasSizePresets();
+    restored.push(`尺寸模板 ${payload.canvasSizePresets.length} 个`);
+  }
+
+  if (Array.isArray(payload.workflows)) {
+    if (isOverwrite) await db.clearWorkflows();
+    for (const wf of payload.workflows) {
+      if (wf && wf.jsonText) await db.saveWorkflow(wf);
+    }
+    state.workflows = await db.listWorkflows();
+    if (!state.workflows.some((w) => w.id === state.settings.comfy.workflowId)) {
+      state.settings.comfy.workflowId = state.workflows[0]?.id || '';
+      await persistComfySettings();
+    }
+    restored.push(`工作流 ${payload.workflows.length} 个`);
+  }
+
+  let promptTouched = false;
+  if (Array.isArray(payload.promptSkills)) {
+    state.promptSkills = isOverwrite ? structuredClone(payload.promptSkills) : mergeById(state.promptSkills, payload.promptSkills);
+    promptTouched = true;
+    restored.push(`技能 ${payload.promptSkills.length} 个`);
+  }
+  if (typeof payload.defaultVisionSkillId === 'string') {
+    state.defaultVisionSkillId = payload.defaultVisionSkillId;
+    promptTouched = true;
+  }
+  if (typeof payload.workshopReverseOcPrompt === 'string') {
+    state.settings.workshopReverseOcPrompt = payload.workshopReverseOcPrompt;
+    promptTouched = true;
+  }
+  if (typeof payload.workshopReversePurePrompt === 'string') {
+    state.settings.workshopReversePurePrompt = payload.workshopReversePurePrompt;
+    promptTouched = true;
+  }
+  if (promptTouched) {
+    await persistPromptSkills();
+    await saveSettings();
+  }
+
+  if (Array.isArray(payload.pinterestBoards)) {
+    state.pinterestBoards = isOverwrite ? structuredClone(payload.pinterestBoards) : mergeById(state.pinterestBoards, payload.pinterestBoards);
+    await db.setSetting('pinterest_boards', state.pinterestBoards).catch(() => {});
+    restored.push(`画板 ${payload.pinterestBoards.length} 个`);
+  }
+
+  if (Array.isArray(payload.workshopSessions)) {
+    const merged = isOverwrite
+      ? structuredClone(payload.workshopSessions)
+      : mergeById(state.workshopSessions, payload.workshopSessions);
+    state.workshopSessions = merged.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+    if (state.activeWorkshopSessionId && !state.workshopSessions.some((s) => s.id === state.activeWorkshopSessionId)) {
+      state.activeWorkshopSessionId = state.workshopSessions[0]?.id || '';
+      state.workshopMessages = state.workshopSessions[0]?.messages ? structuredClone(state.workshopSessions[0].messages) : [];
+    } else if (!state.workshopMessages.length && state.workshopSessions.length) {
+      state.activeWorkshopSessionId = state.workshopSessions[0].id;
+      state.workshopMessages = structuredClone(state.workshopSessions[0].messages || []);
+    }
+    await persistWorkshopSessions();
+    restored.push(`工坊历史 ${payload.workshopSessions.length} 条`);
+  }
+
+  if (Array.isArray(payload.gallery)) {
+    if (isOverwrite) await db.clearGallery();
+    for (const art of payload.gallery) {
+      if (art && art.imageDataUrl) await db.addGalleryItem(art);
+    }
+    state.gallery = await db.listGallery();
+    restored.push(`画册 ${payload.gallery.length} 张`);
+  }
+
+  if (payload.secrets && typeof payload.secrets === 'object') {
+    const sec = payload.secrets;
+    if (sec.vision && typeof sec.vision === 'object') {
+      state.settings.vision = { ...state.settings.vision, ...sec.vision };
+      await db.setSetting('vision', state.settings.vision).catch(() => {});
+    }
+    if (typeof sec.naiBaseUrl === 'string') {
+      state.settings.nai.baseUrl = sec.naiBaseUrl.trim() || DEFAULT_NAI_BASE_URL;
+      await persistNaiSettings();
+    }
+    if (typeof sec.naiApiKey === 'string') {
+      state.settings.nai.apiKey = sec.naiApiKey;
+      await persistNaiSettings();
+    }
+    if (typeof sec.comfyServerUrl === 'string') {
+      state.settings.comfy.serverUrl = sec.comfyServerUrl;
+      await persistComfySettings();
+    }
+    if (sec.sites && typeof sec.sites === 'object') {
+      state.settings.sites = { ...state.settings.sites, ...sec.sites };
+      await db.setSetting('sites', state.settings.sites).catch(() => {});
+    }
+    if (sec.discord && typeof sec.discord === 'object') {
+      state.settings.discord = { ...state.settings.discord, ...sec.discord };
+      await db.setSetting('discord', state.settings.discord).catch(() => {});
+    }
+    if (sec.echoBridge && typeof sec.echoBridge === 'object') {
+      state.echoBridge = { url: sec.echoBridge.url || '', autoGenerate: sec.echoBridge.autoGenerate !== false };
+      await db.setSetting('echo_bridge', state.echoBridge).catch(() => {});
+    }
+    restored.push('接口密钥配置');
+  }
+
+  if (!restored.length) {
+    throw new Error('该备份文件中未找到可恢复的数据分类');
+  }
+
+  renderStudioOCs();
+  renderOCLibrary();
+  renderGallery();
+  renderNaiStudioPanel();
+  renderComfyStudioPanel();
+  renderEnginePresetStrip();
+  renderCanvasSizePresetStrip();
+  updateEngineUI();
+  updatePromptPreview();
+  renderWorkshopSelectors();
+  renderWorkshopMessages();
+  renderDataManagement();
+  return restored;
+}
+
+function hideDataCleanConfirm() {
+  state.pendingDataCleanAction = '';
+  const box = $('data-clean-confirm');
+  if (box) box.style.display = 'none';
+}
+
+function requestDataCleanConfirm(action) {
+  let msg = '';
+  if (action === 'ws_keep10') {
+    const removeCount = Math.max(0, state.workshopSessions.length - 10);
+    if (!removeCount) {
+      showToast('当前工坊会话不超过 10 条，无需清理');
+      return;
+    }
+    msg = `确定删除较早的 ${removeCount} 条工坊对话历史（仅保留最近 10 条）吗？删除后无法恢复。`;
+  } else if (action === 'ws_all') {
+    if (!state.workshopSessions.length && !state.workshopMessages.length) {
+      showToast('工坊对话历史已经是空的');
+      return;
+    }
+    msg = `确定清空全部 ${state.workshopSessions.length} 条工坊对话历史（含所有反推参考图）吗？删除后无法恢复。`;
+  } else if (action === 'gal_old30') {
+    const cutoff = Date.now() - 30 * 24 * 3600 * 1000;
+    const oldItems = state.gallery.filter((g) => (g.createdAt || 0) < cutoff);
+    if (!oldItems.length) {
+      showToast('没有超过 30 天的画册作品');
+      return;
+    }
+    msg = `确定删除 30 天前的 ${oldItems.length} 张画册成图吗？已保存到手机相册的图片不受影响。`;
+  } else if (action === 'gal_all') {
+    if (!state.gallery.length) {
+      showToast('本地画册已经是空的');
+      return;
+    }
+    msg = `确定清空本地画册全部 ${state.gallery.length} 张成图吗？已保存到手机相册的图片不受影响。`;
+  } else if (action === 'cache_all') {
+    msg = '确定清理 ComfyUI 模型同步缓存、图站缩略图缓存及剪贴板/分享去重状态吗？（不会删除 OC、配方、画册或工作流）';
+  } else {
+    return;
+  }
+
+  state.pendingDataCleanAction = action;
+  if ($('data-clean-confirm-text')) $('data-clean-confirm-text').textContent = msg;
+  const box = $('data-clean-confirm');
+  if (box) {
+    box.style.display = 'flex';
+    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+}
+
+async function executeDataCleanAction(action) {
+  hideDataCleanConfirm();
+  if (action === 'ws_keep10') {
+    const before = state.workshopSessions.length;
+    state.workshopSessions = state.workshopSessions.slice(0, 10);
+    if (state.activeWorkshopSessionId && !state.workshopSessions.some((s) => s.id === state.activeWorkshopSessionId)) {
+      state.activeWorkshopSessionId = state.workshopSessions[0]?.id || '';
+      state.workshopMessages = state.workshopSessions[0]?.messages ? structuredClone(state.workshopSessions[0].messages) : [];
+      renderWorkshopMessages();
+    }
+    await persistWorkshopSessions();
+    renderDataManagement();
+    showToast(`已清理 ${Math.max(0, before - state.workshopSessions.length)} 条较早的工坊会话`);
+  } else if (action === 'ws_all') {
+    state.workshopSessions = [];
+    state.activeWorkshopSessionId = '';
+    state.workshopMessages = [];
+    await persistWorkshopSessions();
+    renderWorkshopMessages();
+    renderDataManagement();
+    showToast('已清空全部工坊对话历史');
+  } else if (action === 'gal_old30') {
+    const cutoff = Date.now() - 30 * 24 * 3600 * 1000;
+    const oldItems = state.gallery.filter((g) => (g.createdAt || 0) < cutoff);
+    for (const item of oldItems) {
+      await db.deleteGalleryItem(item.id);
+    }
+    state.gallery = await db.listGallery();
+    renderGallery();
+    renderDataManagement();
+    showToast(`已清理 ${oldItems.length} 张 30 天前的画册作品`);
+  } else if (action === 'gal_all') {
+    await db.clearGallery();
+    state.gallery = [];
+    state.lastResult = null;
+    renderGallery();
+    renderDataManagement();
+    showToast('已清空本地画册');
+  } else if (action === 'cache_all') {
+    state.settings.comfy.cachedDiffusionModels = [];
+    state.settings.comfy.cachedCheckpoints = [];
+    state.settings.comfy.cachedSamplers = [];
+    state.settings.comfy.cachedSchedulers = [];
+    await persistComfySettings();
+    state.pixivThumbCache.clear();
+    clearComfyPreviewCache({ onlyFailed: false });
+    try {
+      localStorage.removeItem(LAST_SEEN_CLIP_KEY);
+      localStorage.removeItem(LAST_HANDLED_SHARE_KEY);
+    } catch {}
+    state.lastSeenClipText = '';
+    renderComfyStudioPanel();
+    renderDataManagement();
+    showToast('已清理临时缓存与状态');
+  }
+}
+
+function bindDataManagementEvents() {
+  $('btn-data-refresh')?.addEventListener('click', () => {
+    renderDataManagement();
+    showToast('已刷新存储统计', 1500);
+  });
+
+  $('btn-data-export-file')?.addEventListener('click', async () => {
+    const backup = buildBackupPayload();
+    if (!backup.categories.length) {
+      showToast('请至少勾选一项要导出的数据');
+      return;
+    }
+    const jsonText = JSON.stringify(backup, null, 2);
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
+    const fileName = `echo-canvas-backup-${stamp}.json`;
+    const res = await exportJsonFile(fileName, jsonText);
+    if (res === 'cancelled') return;
+    showToast(res === 'shared'
+      ? `已调起系统分享导出备份（${formatBytes(new Blob([jsonText]).size)}）`
+      : `已导出备份文件 ${fileName}（${formatBytes(new Blob([jsonText]).size)}）`, 3200);
+  });
+
+  $('btn-data-import-trigger')?.addEventListener('click', () => $('input-data-import-file')?.click());
+  $('input-data-import-file')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const mode = document.querySelector('input[name="data-import-mode"]:checked')?.value || 'merge';
+      const restored = await importBackupData(parsed, mode);
+      showToast(`已恢复：${restored.join('、')}`, 3600);
+    } catch (err) {
+      showToast(err?.message || '读取或解析备份文件失败', 3800);
+    }
+    e.target.value = '';
+  });
+
+  document.querySelectorAll('[data-clean-action]').forEach((btn) => {
+    btn.addEventListener('click', () => requestDataCleanConfirm(btn.dataset.cleanAction));
+  });
+  $('btn-data-clean-cancel')?.addEventListener('click', hideDataCleanConfirm);
+  $('btn-data-clean-ok')?.addEventListener('click', () => {
+    if (state.pendingDataCleanAction) executeDataCleanAction(state.pendingDataCleanAction);
+  });
+}
+
 async function init() {
   const savedTheme = await db.getSetting('theme', 'light');
   const savedEngine = await db.getSetting('activeEngine', 'nai');
@@ -6098,6 +7006,9 @@ async function init() {
   const savedPinBoards = await db.getSetting('pinterest_boards', []);
   const savedShareAutoGen = await db.getSetting('share_auto_generate', false);
   const savedBridge = await db.getSetting('echo_bridge', null);
+  const savedReversePrompts = await db.getSetting('workshop_reverse_prompts', null);
+  const savedWorkshopSessions = await db.getSetting('workshop_sessions', []);
+  const savedActiveWorkshopId = await db.getSetting('active_workshop_session_id', '');
 
   if (savedVision) state.settings.vision = { ...state.settings.vision, ...savedVision };
   if (savedNai) state.settings.nai = { ...state.settings.nai, ...savedNai };
@@ -6116,6 +7027,22 @@ async function init() {
   state.pinterestBoards = Array.isArray(savedPinBoards) ? savedPinBoards : [];
   state.shareAutoGenerate = Boolean(savedShareAutoGen);
   if (savedBridge && typeof savedBridge === 'object') state.echoBridge = { url: savedBridge.url || '', autoGenerate: savedBridge.autoGenerate !== false };
+  if (savedReversePrompts && typeof savedReversePrompts === 'object') {
+    state.settings.workshopReverseOcPrompt = savedReversePrompts.oc || '';
+    state.settings.workshopReversePurePrompt = savedReversePrompts.pure || '';
+  }
+  state.workshopSessions = Array.isArray(savedWorkshopSessions)
+    ? savedWorkshopSessions.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
+    : [];
+  const initWsSession = state.workshopSessions.find((s) => s.id === savedActiveWorkshopId) || state.workshopSessions[0] || null;
+  if (initWsSession) {
+    state.activeWorkshopSessionId = initWsSession.id;
+    state.workshopMessages = Array.isArray(initWsSession.messages) ? structuredClone(initWsSession.messages) : [];
+    state.workshopOcId = initWsSession.ocId || '';
+    state.workshopOutfitId = initWsSession.outfitId || '';
+    state.workshopSkillId = initWsSession.skillId || '';
+    state.workshopKeepRefOutfit = Boolean(initWsSession.keepRefOutfit);
+  }
   state.activeEngine = savedEngine || 'nai';
 
   state.ocs = await db.listOCs();
@@ -6129,6 +7056,14 @@ async function init() {
     state.selectedOcId = state.ocs[0].id;
     state.selectedOutfitId = state.ocs[0].outfits?.[0]?.id || null;
   }
+  if (state.workshopOcId && !state.ocs.some((o) => o.id === state.workshopOcId)) {
+    state.workshopOcId = '';
+    state.workshopOutfitId = '';
+  }
+  if (state.workshopSkillId && !state.promptSkills.some((s) => s.id === state.workshopSkillId)) {
+    state.workshopSkillId = '';
+  }
+  if ($('chk-ws-keep-ref-outfit')) $('chk-ws-keep-ref-outfit').checked = Boolean(state.workshopKeepRefOutfit);
 
   applyTheme(savedTheme);
   setSidebarCollapsed(savedSidebarCollapsed);
@@ -6147,11 +7082,16 @@ async function init() {
   bindPcPowerEvents();
   bindImageZoomEvents();
   bindUpdaterEvents();
+  bindDataManagementEvents();
   startEchoBridgePolling();
   if (state.echoBridge?.url) { syncToEchoBridge({ silent: true }).then((ok) => { if (ok) pollEchoBridge(); }); }
-  onIncomingShare((payload) => handleIncomingSharePayload(payload));
+  state.lastSeenClipText = loadLastSeenClipText();
   const pendingShare = await consumePendingShare();
-  if (pendingShare) handleIncomingSharePayload(pendingShare);
+  if (pendingShare) handleIncomingSharePayload(pendingShare, { fromPending: true });
+  onIncomingShare((payload) => {
+    consumePendingShare().catch(() => {});
+    handleIncomingSharePayload(payload, { fromPending: false });
+  });
   initAutoUpdater();
 }
 

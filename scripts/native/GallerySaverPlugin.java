@@ -81,10 +81,12 @@ public class GallerySaverPlugin extends Plugin {
         }
 
         if (payload != null) {
-            pendingShare = payload;
             GallerySaverPlugin inst = activeInstance;
-            if (inst != null) {
-                inst.notifyListeners("incomingShare", payload, true);
+            if (inst != null && inst.hasListeners("incomingShare")) {
+                pendingShare = null;
+                inst.notifyListeners("incomingShare", payload, false);
+            } else {
+                pendingShare = payload;
             }
         }
     }

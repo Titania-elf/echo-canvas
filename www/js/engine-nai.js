@@ -1,7 +1,8 @@
-import { smartHttpBinary, bytesToDataUrl } from './native-bridge.js';
+import { smartHttpBinaryWithMeta, bytesToDataUrl, base64ToUint8, detectMediaMime } from './native-bridge.js';
 import { extractFirstImageFromZip } from './zip.js';
 
-const NAI_ENDPOINT = 'https://image.novelai.net/ai/generate-image';
+export const DEFAULT_NAI_BASE_URL = 'https://image.novelai.net';
+const OFFICIAL_NAI_ENDPOINT = 'https://image.novelai.net/ai/generate-image';
 
 const UC_PRESETS = {
   heavy: 'lowres, bad anatomy, bad hands, text, error, missing fingers, extra digit, fewer digits, cropped, worst quality, low quality, normal quality, jpeg artifacts, signature, watermark, username, blurry, artist name',
@@ -18,12 +19,44 @@ export const NAI_MODELS = [
   { id: 'nai-diffusion-3', label: 'NAI Diffusion V3' },
 ];
 
+export function resolveNaiEndpoint(rawBaseUrl = '') {
+  let raw = String(rawBaseUrl || '').trim();
+  if (!raw) return OFFICIAL_NAI_ENDPOINT;
+  if (!/^https?:\/\//i.test(raw)) {
+    raw = `https://${raw}`;
+  }
+  try {
+    const u = new URL(raw);
+    const cleanPath = u.pathname.replace(/\/+$/, '');
+    if (!cleanPath || cleanPath === '') {
+      u.pathname = '/ai/generate-image';
+    } else if (/^\/ai$/i.test(cleanPath)) {
+      u.pathname = `${cleanPath}/generate-image`;
+    } else if (/\/ai$/i.test(cleanPath) && !/generate/i.test(cleanPath)) {
+      u.pathname = `${cleanPath}/generate-image`;
+    } else {
+      u.pathname = cleanPath;
+    }
+    return u.toString();
+  } catch {
+    const trimmed = raw.replace(/\/+$/, '');
+    if (/\/generate-image(?:-stream)?$/i.test(trimmed)) return trimmed;
+    return `${trimmed}/ai/generate-image`;
+  }
+}
+
+export function isCustomNaiEndpoint(rawBaseUrl = '') {
+  const s = String(rawBaseUrl || '').trim().toLowerCase();
+  if (!s) return false;
+  return !/^https?:\/\/(?:image|api)\.novelai\.net(?:\/(?:ai(?:\/generate-image)?)?)?\/?$/.test(s);
+}
+
 export function resolveNaiModelId(naiConfig = {}) {
   if (naiConfig.model === 'custom') {
     const custom = String(naiConfig.customModelId || '').trim();
     return custom || 'nai-diffusion-5-full';
   }
-  return String(naiConfig.model || 'nai-diffusion-4-5-full').trim() || 'nai-diffusion-4-5-full';
+  return String(naiConfig.model || 'nai-diffusion-5-full').trim() || 'nai-diffusion-5-full';
 }
 
 export function isV4PlusNaiModel(modelId) {
@@ -40,6 +73,111 @@ export function supportsDirectorCharRef(modelId) {
   return m.startsWith('nai-diffusion-4-5') || m.startsWith('nai-diffusion-5') || (isV4PlusNaiModel(m) && !m.startsWith('nai-diffusion-4-full') && !m.startsWith('nai-diffusion-4-curated'));
 }
 
+function decodeBase64Candidate(str) {
+  const clean = String(str || '').trim();
+  if (!clean || clean.length < 64) return '';
+  if (/^data:image\/[a-zA-Z0-9.+-]+;base64,/i.test(clean)) {
+    return clean;
+  }
+  try {
+    const bytes = base64ToUint8(clean.replace(/\s+/g, ''));
+    const mime = detectMediaMime(bytes);
+    const finalMime = mime && mime.startsWith('image/') ? mime : 'image/png';
+    return bytesToDataUrl(bytes, finalMime);
+  } catch {
+    return '';
+  }
+}
+
+async function parseNaiResponseToDataUrl(bytes, contentType = '') {
+  if (!bytes || !bytes.byteLength) {
+    throw new Error('接口返回了空响应');
+  }
+
+  // 1. Standard NovelAI ZIP (PK\x03\x04)
+  if (bytes.byteLength >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) {
+    const extracted = await extractFirstImageFromZip(bytes);
+    return bytesToDataUrl(extracted.bytes, extracted.mime);
+  }
+
+  // 2. Direct binary image (PNG / JPEG / WebP / GIF / AVIF) — common in NAI relay/public stations
+  const detectedMime = detectMediaMime(bytes, contentType);
+  if (detectedMime && detectedMime.startsWith('image/')) {
+    return bytesToDataUrl(bytes, detectedMime);
+  }
+
+  // 3. Text-based responses: SSE stream (`event: newImage\ndata: <base64>`) or JSON wrapper / error
+  const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes).trim();
+  if (!text) {
+    throw new Error('无法识别接口返回的数据格式');
+  }
+
+  // Check SSE lines (`data: ...`)
+  if (text.includes('data:')) {
+    const lines = text.split(/\r?\n/);
+    let lastImageCandidate = '';
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      if (payload.startsWith('{')) {
+        try {
+          const obj = JSON.parse(payload);
+          const b64 = obj.image || obj.data || obj.b64_json || obj.base64 || '';
+          if (b64) lastImageCandidate = b64;
+        } catch {}
+      } else if (payload.length > 128) {
+        lastImageCandidate = payload;
+      }
+    }
+    if (lastImageCandidate) {
+      const url = decodeBase64Candidate(lastImageCandidate);
+      if (url) return url;
+    }
+  }
+
+  // Check JSON response (relay wrapper or error object)
+  if (text.startsWith('{') || text.startsWith('[')) {
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+    if (parsed && typeof parsed === 'object') {
+      const errMsg = parsed.message || parsed.error?.message || (typeof parsed.error === 'string' ? parsed.error : '') || parsed.detail;
+      const candidates = [
+        parsed.image,
+        parsed.imageDataUrl,
+        parsed.base64,
+        parsed.b64_json,
+        Array.isArray(parsed.images) ? parsed.images[0] : '',
+        Array.isArray(parsed.data) ? (parsed.data[0]?.b64_json || parsed.data[0]?.image || parsed.data[0]?.url || '') : (typeof parsed.data === 'string' ? parsed.data : (parsed.data?.image || parsed.data?.b64_json || '')),
+        parsed.output,
+      ];
+      for (const cand of candidates) {
+        if (typeof cand !== 'string' || !cand.trim()) continue;
+        if (/^https?:\/\/\S+$/i.test(cand.trim())) {
+          const imgRes = await smartHttpBinaryWithMeta({ url: cand.trim(), method: 'GET', timeoutMs: 60000 });
+          const m = detectMediaMime(imgRes.bytes, imgRes.contentType, cand.trim());
+          return bytesToDataUrl(imgRes.bytes, m.startsWith('image/') ? m : 'image/png');
+        }
+        const decoded = decodeBase64Candidate(cand);
+        if (decoded) return decoded;
+      }
+      if (errMsg) {
+        throw new Error(`接口返回错误：${String(errMsg).slice(0, 200)}`);
+      }
+    }
+  }
+
+  // Raw base64 string fallback
+  const rawDecoded = decodeBase64Candidate(text);
+  if (rawDecoded) return rawDecoded;
+
+  throw new Error(`接口未返回有效图片：${text.slice(0, 160)}`);
+}
+
 export async function generateWithNAI({
   naiConfig,
   positivePrompt,
@@ -47,9 +185,13 @@ export async function generateWithNAI({
   seed,
   ocPortraitDataUrl = '',
 }) {
-  const apiKey = (naiConfig.apiKey || '').trim();
-  if (!apiKey) {
-    throw new Error('请先在右上角「设置」中填写 NovelAI Persistent API Token');
+  const rawBaseUrl = (naiConfig.baseUrl || '').trim();
+  const endpoint = resolveNaiEndpoint(rawBaseUrl);
+  const rawKey = (naiConfig.apiKey || '').trim().replace(/^Bearer\s+/i, '').trim();
+  const isCustomSite = isCustomNaiEndpoint(rawBaseUrl);
+
+  if (!rawKey && !isCustomSite) {
+    throw new Error('请先在「设置 → NovelAI」中填写公益站地址与密钥（或官方 Token）');
   }
 
   const model = resolveNaiModelId(naiConfig);
@@ -134,21 +276,25 @@ export async function generateWithNAI({
     parameters,
   };
 
-  const zipBytes = await smartHttpBinary({
-    url: NAI_ENDPOINT,
+  const headers = {
+    'Content-Type': 'application/json',
+    Accept: '*/*',
+  };
+  if (rawKey) {
+    headers.Authorization = `Bearer ${rawKey}`;
+  }
+
+  const res = await smartHttpBinaryWithMeta({
+    url: endpoint,
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-      Accept: '*/*',
-    },
+    headers,
     body,
     timeoutMs: 120000,
   });
 
-  const extracted = await extractFirstImageFromZip(zipBytes);
+  const imageDataUrl = await parseNaiResponseToDataUrl(res.bytes, res.contentType);
   return {
-    imageDataUrl: bytesToDataUrl(extracted.bytes, extracted.mime),
+    imageDataUrl,
     seed: finalSeed,
     model,
     width,

@@ -42,6 +42,10 @@
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
           <span class="sb-label">画册</span>
         </button>
+        <button class="nav-item" data-tab="data" title="数据管理">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+          <span class="sb-label">数据管理</span>
+        </button>
       </nav>
 
       <div class="sb-foot">
@@ -358,6 +362,9 @@
                 <div class="ws-skill-pop-list no-bar" id="ws-skill-options-list"></div>
               </div>
             </div>
+            <button type="button" class="ws-icon-btn" id="btn-ws-open-history" title="对话历史" aria-label="对话历史">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+            </button>
             <button type="button" class="ws-icon-btn" id="btn-ws-open-prompt-manager" title="提示词管理" aria-label="提示词管理">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
             </button>
@@ -548,6 +555,142 @@
         </div>
         <div class="gallery-grid" id="gallery-grid"></div>
       </section>
+
+      <!-- TAB 5: 数据管理 -->
+      <section class="tab-panel" id="tab-data">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">数据管理</h2>
+            <p class="section-sub" id="data-total-sub">本地存储占用、备份迁移与按类清理</p>
+          </div>
+          <button type="button" class="btn-soft sm" id="btn-data-refresh">刷新统计</button>
+        </div>
+
+        <div class="data-mgmt-grid">
+          <!-- 1. 存储占用总览 -->
+          <div class="data-card">
+            <div class="data-card-head">
+              <div>
+                <div class="data-card-title">本地存储占用</div>
+                <div class="data-card-sub" id="data-storage-summary">正在统计各项数据体积...</div>
+              </div>
+              <span class="data-total-badge" id="data-total-badge">—</span>
+            </div>
+            <div class="data-stat-list" id="data-stat-list"></div>
+          </div>
+
+          <!-- 2. 备份导出与恢复 -->
+          <div class="data-card">
+            <div class="data-card-head">
+              <div>
+                <div class="data-card-title">备份与恢复</div>
+                <div class="data-card-sub">导出为 JSON 文件便于换机迁移或防丢；支持合并或覆盖恢复</div>
+              </div>
+            </div>
+
+            <div class="data-check-grid">
+              <label class="data-check-item">
+                <input type="checkbox" id="chk-exp-ocs" checked />
+                <span>OC 档案（含立绘与穿搭）</span>
+              </label>
+              <label class="data-check-item">
+                <input type="checkbox" id="chk-exp-presets" checked />
+                <span>画风配方、常用方案与尺寸模板</span>
+              </label>
+              <label class="data-check-item">
+                <input type="checkbox" id="chk-exp-workflows" checked />
+                <span>工作流、工坊技能与反推规则</span>
+              </label>
+              <label class="data-check-item">
+                <input type="checkbox" id="chk-exp-boards" checked />
+                <span>Pinterest 公开画板</span>
+              </label>
+              <label class="data-check-item">
+                <input type="checkbox" id="chk-exp-workshop" />
+                <span>工坊对话历史（含反推参考图）</span>
+              </label>
+              <label class="data-check-item">
+                <input type="checkbox" id="chk-exp-gallery" />
+                <span>本地画册成图（体积可能较大）</span>
+              </label>
+              <label class="data-check-item warn">
+                <input type="checkbox" id="chk-exp-secrets" />
+                <span>接口密钥与 Webhook（分享备份时请勿勾选）</span>
+              </label>
+            </div>
+
+            <div class="data-btn-row">
+              <button type="button" class="btn-primary sm" id="btn-data-export-file">导出备份文件 (.json)</button>
+              <button type="button" class="btn-soft sm" id="btn-data-import-trigger">从备份文件恢复</button>
+              <input type="file" id="input-data-import-file" accept=".json,application/json" hidden />
+            </div>
+
+            <div class="data-import-mode-row">
+              <span class="data-import-mode-label">恢复方式：</span>
+              <label class="data-radio-opt">
+                <input type="radio" name="data-import-mode" value="merge" checked />
+                <span>合并导入（推荐，保留本地现有项）</span>
+              </label>
+              <label class="data-radio-opt">
+                <input type="radio" name="data-import-mode" value="overwrite" />
+                <span>覆盖导入（替换备份中包含的分类）</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- 3. 分类清理 -->
+          <div class="data-card">
+            <div class="data-card-head">
+              <div>
+                <div class="data-card-title">分类清理</div>
+                <div class="data-card-sub">手动释放空间，删除操作需二次确认</div>
+              </div>
+            </div>
+
+            <div class="data-clean-list">
+              <div class="data-clean-row">
+                <div class="data-clean-info">
+                  <div class="data-clean-name">工坊对话历史</div>
+                  <div class="data-clean-meta" id="data-clean-ws-meta">0 条会话</div>
+                </div>
+                <div class="data-clean-actions">
+                  <button type="button" class="btn-soft sm" data-clean-action="ws_keep10">保留近 10 条</button>
+                  <button type="button" class="btn-danger-ghost sm" data-clean-action="ws_all">全部清空</button>
+                </div>
+              </div>
+
+              <div class="data-clean-row">
+                <div class="data-clean-info">
+                  <div class="data-clean-name">本地画册成图</div>
+                  <div class="data-clean-meta" id="data-clean-gal-meta">0 张作品</div>
+                </div>
+                <div class="data-clean-actions">
+                  <button type="button" class="btn-soft sm" data-clean-action="gal_old30">清理 30 天前</button>
+                  <button type="button" class="btn-danger-ghost sm" data-clean-action="gal_all">全部清空</button>
+                </div>
+              </div>
+
+              <div class="data-clean-row">
+                <div class="data-clean-info">
+                  <div class="data-clean-name">临时缓存与状态</div>
+                  <div class="data-clean-meta">ComfyUI 同步缓存列表、剪贴板与分享去重状态</div>
+                </div>
+                <div class="data-clean-actions">
+                  <button type="button" class="btn-soft sm" data-clean-action="cache_all">清理缓存</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="data-confirm-box" id="data-clean-confirm" style="display:none;">
+              <div class="data-confirm-text" id="data-clean-confirm-text"></div>
+              <div class="data-confirm-actions">
+                <button type="button" class="btn-soft sm" id="btn-data-clean-cancel">取消</button>
+                <button type="button" class="btn-danger sm" id="btn-data-clean-ok">确认执行</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
       </main>
     </div>
   </div>
@@ -660,9 +803,14 @@
         <!-- NovelAI 接口配置 -->
         <div class="stab-panel" id="stab-nai">
           <div class="field-group">
-            <label class="field-label">NovelAI Persistent API Token</label>
-            <input type="password" id="set-nai-key" class="input" placeholder="pst-..." />
-            <div class="hint-text">在 NovelAI 官网 Account → Get Persistent API Token 获取。模型、步数与采样器已移至生图右侧参数栏随时调节。</div>
+            <label class="field-label">接口地址（支持公益站 / 反代 / 官方）</label>
+            <input type="url" id="set-nai-url" class="input" placeholder="https://image.novelai.net（直接粘贴公益站地址即可）" />
+            <div class="hint-text">填写根域名或完整接口路径均可（未带具体路径时会自动补齐 <code>/ai/generate-image</code>；留空默认走官方地址）。</div>
+          </div>
+          <div class="field-group">
+            <label class="field-label">访问密钥（API Key / Token，免密站可留空）</label>
+            <input type="password" id="set-nai-key" class="input" placeholder="粘贴公益站密钥，或官方 pst-... Token" />
+            <div class="hint-text">模型、画风配方、步数与采样器均在生图右侧参数栏随时调节。</div>
           </div>
         </div>
 
@@ -910,6 +1058,18 @@
           <div class="dc-preview-info">
             <div class="dc-preview-title" id="dc-share-title">当前作品</div>
             <div class="dc-preview-meta" id="dc-share-meta"></div>
+          </div>
+        </div>
+
+        <div class="dc-format-section">
+          <div class="dc-format-head">
+            <span class="sf-label">图片格式</span>
+            <span class="dc-format-hint" id="dc-format-hint">保留原始 PNG 与内嵌生图参数</span>
+          </div>
+          <div class="dc-format-group" id="dc-format-group" role="radiogroup" aria-label="分享图片格式">
+            <button type="button" class="dc-format-btn active" data-dc-fmt="original">原图</button>
+            <button type="button" class="dc-format-btn" data-dc-fmt="jpg">JPG · 去元数据</button>
+            <button type="button" class="dc-format-btn" data-dc-fmt="webp">WebP · 去元数据</button>
           </div>
         </div>
 
@@ -1218,6 +1378,25 @@
           <button type="button" class="btn-primary sm full" id="btn-add-size-preset">+ 添加尺寸模板</button>
         </div>
         <div class="preset-manage-list" id="size-presets-list" style="margin-top:12px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：提示词工坊对话历史 -->
+  <div class="modal-backdrop" id="modal-ws-history" style="display:none;">
+    <div class="modal-sheet tall no-bar">
+      <div class="modal-head">
+        <h3>工坊对话历史</h3>
+        <div class="head-inline-actions">
+          <button type="button" class="btn-primary sm" id="btn-ws-history-new">+ 新对话</button>
+          <button type="button" class="icon-btn sm" data-close="modal-ws-history">✕</button>
+        </div>
+      </div>
+      <div class="picker-toolbar">
+        <input type="search" id="ws-history-search" class="input sm-in" placeholder="搜索历史反推内容、提示词或会话标题…" />
+      </div>
+      <div class="modal-body picker-scroll no-bar">
+        <div class="ws-history-list" id="ws-history-list"></div>
       </div>
     </div>
   </div>
