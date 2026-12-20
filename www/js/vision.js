@@ -35,6 +35,46 @@ export async function fetchVisionModels({ baseUrl, apiKey }) {
 /**
  * 视觉反推引擎（OpenAI 兼容接口）
  */
+/**
+ * 将任意来源图片（PNG/WebP/大图）统一压缩转为兼容度最高的标准 JPEG，避免视觉接口报 400
+ */
+async function ensureVisionCompatibleImage(dataUrl, maxSide = 1280, quality = 0.85) {
+  const s = String(dataUrl || '');
+  if (!s.startsWith('data:image/')) return s;
+  const isJpeg = s.startsWith('data:image/jpeg;base64,');
+  if (isJpeg && s.length < 900000) return s;
+  if (typeof Image === 'undefined' || typeof document === 'undefined') return s;
+
+  return await new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        let { width, height } = img;
+        if (width > maxSide || height > maxSide) {
+          if (width >= height) {
+            height = Math.round((height * maxSide) / width);
+            width = maxSide;
+          } else {
+            width = Math.round((width * maxSide) / height);
+            height = maxSide;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, width);
+        canvas.height = Math.max(1, height);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      } catch {
+        resolve(s);
+      }
+    };
+    img.onerror = () => resolve(s);
+    img.src = s;
+  });
+}
 export async function reversePromptImage({ imageDataUrl, visionConfig, keepRefOutfit = false, customSkillPrompt = '' }) {
   const base = normalizeApiBase(visionConfig.baseUrl);
   const apiKey = (visionConfig.apiKey || '').trim();
@@ -66,40 +106,53 @@ export async function reversePromptImage({ imageDataUrl, visionConfig, keepRefOu
     ? `${customSkillPrompt.trim()}\n\n${outfitInstruction}`
     : systemPrompt;
 
-  const payload = {
-    model,
-    temperature: 0.35,
-    max_tokens: 900,
-    messages: [
-      { role: 'system', content: finalSystemPrompt },
-      {
-        role: 'user',
-        content: [
-          {
-            type: 'text',
-            text: (customSkillPrompt || '').trim() ? '请按照系统规则分析这张参考图并输出提示词。' : '请分析这张参考图，按要求输出 JSON 格式的反推结果。',
+  const safeImageUrl = await ensureVisionCompatibleImage(imageDataUrl, 1280, 0.85);
+  const messages = [
+    { role: 'system', content: finalSystemPrompt },
+    {
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: (customSkillPrompt || '').trim() ? '请按照系统规则分析这张参考图并输出提示词。' : '请分析这张参考图，按要求输出 JSON 格式的反推结果。',
+        },
+        {
+          type: 'image_url',
+          image_url: {
+            url: safeImageUrl,
           },
-          {
-            type: 'image_url',
-            image_url: {
-              url: imageDataUrl,
-            },
-          },
-        ],
-      },
-    ],
+        },
+      ],
+    },
+  ];
+
+  const reqHeaders = {
+    Authorization: `Bearer ${apiKey}`,
+    'Content-Type': 'application/json',
   };
 
-  const data = await smartHttpJson({
-    url: endpoint,
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: payload,
-    timeoutMs: 90000,
-  });
+  let data;
+  try {
+    data = await smartHttpJson({
+      url: endpoint,
+      method: 'POST',
+      headers: reqHeaders,
+      body: { model, temperature: 0.35, max_tokens: 900, messages },
+      timeoutMs: 90000,
+    });
+  } catch (err) {
+    if (String(err?.message || '').includes('(400)')) {
+      data = await smartHttpJson({
+        url: endpoint,
+        method: 'POST',
+        headers: reqHeaders,
+        body: { model, messages },
+        timeoutMs: 90000,
+      });
+    } else {
+      throw err;
+    }
+  }
 
   const rawContent = data?.choices?.[0]?.message?.content;
   if (!rawContent) {
@@ -160,7 +213,7 @@ export async function chatWithAI({ visionConfig, messages = [], systemPrompt = '
       const parts = [];
       if (m.text && m.text.trim()) parts.push({ type: 'text', text: m.text.trim() });
       else parts.push({ type: 'text', text: '请结合这张参考图进行分析和回复。' });
-      parts.push({ type: 'image_url', image_url: { url: m.imageDataUrl } });
+      parts.push({ type: 'image_url', image_url: { url: await ensureVisionCompatibleImage(m.imageDataUrl, 1280, 0.85) } });
       apiMessages.push({ role: 'user', content: parts });
     } else {
       apiMessages.push({ role: m.role, content: String(m.text || '') });

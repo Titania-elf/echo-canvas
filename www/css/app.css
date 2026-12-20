@@ -3734,3 +3734,40 @@ button {
   font-weight: 600;
   user-select: none;
 }
+
+
+/* ==================== 顶部栏防挤压与窄屏适配 ==================== */
+.icon-btn {
+  flex-shrink: 0;
+}
+.d-topbar-left .mobile-only-btn,
+.topbar-actions,
+.topbar-actions > *,
+.status-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.app-topbar.d-topbar {
+  gap: 8px;
+}
+@media (max-width: 520px) {
+  .app-topbar.d-topbar {
+    padding-left: 10px;
+    padding-right: 10px;
+    gap: 6px;
+  }
+  .d-topbar-left {
+    gap: 6px;
+  }
+  .topbar-actions {
+    gap: 6px;
+  }
+  .compact-seg .seg-btn {
+    padding: 5px 8px;
+    font-size: 11.5px;
+  }
+  .status-pill {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+}

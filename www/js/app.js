@@ -202,11 +202,11 @@ function updateEngineUI() {
   const pill = $('btn-engine-pill');
   if (state.activeEngine === 'nai') {
     const ready = Boolean(state.settings.nai.apiKey?.trim());
-    pill.textContent = ready ? 'NAI 已就绪' : '未配置';
+    pill.textContent = ready ? '已就绪' : '未配置';
     pill.classList.toggle('ok', ready);
   } else {
     const ready = Boolean(state.settings.comfy.serverUrl?.trim());
-    pill.textContent = ready ? 'ComfyUI 已连接' : '未配置';
+    pill.textContent = ready ? '已连接' : '未配置';
     pill.classList.toggle('ok', ready);
   }
   const isComfy = state.activeEngine === 'comfy';
@@ -1922,8 +1922,8 @@ async function handleRunVision() {
     updatePromptPreview();
     showToast('反推完成，已自动填入场景标签');
   } catch (err) {
-    $('ref-summary-text').textContent = '反推未成功，请检查视觉 API 设置';
-    showToast(err.message || '视觉反推失败', 3800);
+    $('ref-summary-text').textContent = `反推失败：${err.message || '请检查 AI 接口与所选模型是否支持看图'}`;
+    showToast(err.message || '视觉反推失败', 5200);
   } finally {
     btn.disabled = false;
     btn.textContent = '开始反推';
