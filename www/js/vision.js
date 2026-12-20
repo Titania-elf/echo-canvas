@@ -80,11 +80,153 @@ function shouldUseGeminiNativeFallback(errMsg) {
   return m.includes('use the gemini api') || m.includes('only text content is supported');
 }
 
-function buildGeminiNativeEndpoint(rawBaseUrl, model) {
+function buildGeminiNativeEndpoint(rawBaseUrl, model, stream = false) {
   let root = normalizeApiBase(rawBaseUrl);
   root = root.replace(/\/v1beta\/openai$/i, '').replace(/\/v1\/openai$/i, '').replace(/\/openai$/i, '').replace(/\/v1beta$/i, '').replace(/\/v1$/i, '');
   const cleanModel = String(model || '').trim().replace(/^models\//i, '');
-  return `${root}/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
+  const action = stream ? 'streamGenerateContent' : 'generateContent';
+  return `${root}/v1beta/models/${encodeURIComponent(cleanModel)}:${action}`;
+}
+
+function splitInlineThinkTags(rawText, existingReasoning = '', isFinal = false) {
+  let source = String(rawText || '');
+  const reasoningParts = [];
+  if (existingReasoning && String(existingReasoning).trim()) {
+    reasoningParts.push(String(existingReasoning));
+  }
+
+  let outText = '';
+  let idx = 0;
+  const openRe = /<(think|thinking)>/i;
+  while (idx < source.length) {
+    const rest = source.slice(idx);
+    const openMatch = openRe.exec(rest);
+    if (!openMatch) {
+      outText += rest;
+      break;
+    }
+    const openPos = openMatch.index;
+    const tagName = openMatch[1].toLowerCase();
+    outText += rest.slice(0, openPos);
+    const afterOpenIdx = idx + openPos + openMatch[0].length;
+    const closeRe = new RegExp(`</${tagName}>`, 'i');
+    const closeMatch = closeRe.exec(source.slice(afterOpenIdx));
+    if (!closeMatch) {
+      // 仍在思考标签内部（流式未闭合）
+      let pendingThink = source.slice(afterOpenIdx);
+      if (!isFinal) {
+        pendingThink = pendingThink.replace(/<\/?(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?)?)?)?)?$/i, '');
+      }
+      if (pendingThink) reasoningParts.push(pendingThink);
+      idx = source.length;
+      break;
+    }
+    const thinkBody = source.slice(afterOpenIdx, afterOpenIdx + closeMatch.index);
+    if (thinkBody) reasoningParts.push(thinkBody);
+    idx = afterOpenIdx + closeMatch.index + closeMatch[0].length;
+  }
+
+  if (!isFinal) {
+    outText = outText.replace(/<\/?(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?)?)?)?)?$/i, '');
+  }
+
+  const reasoning = reasoningParts.join('\n').replace(/^\n+/, '');
+  const text = outText.replace(/^\s*\n+(?=\S)/, '');
+  return { reasoning, text };
+}
+
+function extractOpenAiMessageParts(msg) {
+  if (!msg || typeof msg !== 'object') return { reasoning: '', text: '' };
+  const rawReasoning = msg.reasoning_content ?? msg.reasoning ?? msg.thought ?? '';
+  const reasoningStr = Array.isArray(rawReasoning)
+    ? rawReasoning.map((p) => (typeof p === 'string' ? p : (p?.text || ''))).join('')
+    : String(rawReasoning || '');
+  const rawContent = msg.content;
+  const contentStr = Array.isArray(rawContent)
+    ? rawContent.map((p) => (typeof p === 'string' ? p : (p?.text || ''))).join('\n')
+    : String(rawContent || '');
+  return splitInlineThinkTags(contentStr, reasoningStr, true);
+}
+
+function extractGeminiParts(parts = []) {
+  let reasoning = '';
+  let text = '';
+  if (Array.isArray(parts)) {
+    for (const p of parts) {
+      if (!p || typeof p.text !== 'string') continue;
+      if (p.thought === true) reasoning += p.text;
+      else text += p.text;
+    }
+  }
+  return splitInlineThinkTags(text, reasoning, true);
+}
+
+async function readSseResponse(res, onDataObj, signal) {
+  const ct = String(res.headers?.get('content-type') || '').toLowerCase();
+  if (ct.includes('application/json') && !ct.includes('text/event-stream')) {
+    const json = await res.json();
+    onDataObj(json, true);
+    return;
+  }
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const raw = await res.text();
+    try {
+      onDataObj(JSON.parse(raw), true);
+    } catch (_) {
+      for (const line of raw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        const payload = trimmed.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        try { onDataObj(JSON.parse(payload), false); } catch (__) {}
+      }
+    }
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  try {
+    while (true) {
+      if (signal?.aborted) {
+        try { await reader.cancel(); } catch (_) {}
+        const abortErr = new Error('已停止生成');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith(':')) continue;
+        if (trimmed.startsWith('data:')) {
+          const payload = trimmed.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          try {
+            onDataObj(JSON.parse(payload), false);
+          } catch (_) {}
+        }
+      }
+    }
+    buffer += decoder.decode();
+    const tail = buffer.trim();
+    if (tail) {
+      if (tail.startsWith('data:')) {
+        const payload = tail.slice(5).trim();
+        if (payload && payload !== '[DONE]') {
+          try { onDataObj(JSON.parse(payload), false); } catch (_) {}
+        }
+      } else if (tail.startsWith('{') || tail.startsWith('[')) {
+        try { onDataObj(JSON.parse(tail), true); } catch (_) {}
+      }
+    }
+  } finally {
+    try { reader.releaseLock(); } catch (_) {}
+  }
 }
 
 function dataUrlToInlineData(dataUrl) {
@@ -259,9 +401,9 @@ function parseVisionResult(rawContent) {
 
 
 /**
- * 提示词工坊多轮对话（支持图文混排 + 自定义技能系统提示词）
+ * 提示词工坊多轮对话（流式输出 + 思考过程解析 + 无输出上限 + 支持手动中止）
  */
-export async function chatWithAI({ visionConfig, messages = [], systemPrompt = '' }) {
+export async function chatWithAI({ visionConfig, messages = [], systemPrompt = '', onUpdate = null, signal = null }) {
   const base = normalizeApiBase(visionConfig.baseUrl);
   const apiKey = (visionConfig.apiKey || '').trim();
   const model = (visionConfig.model || '').trim();
@@ -285,57 +427,202 @@ export async function chatWithAI({ visionConfig, messages = [], systemPrompt = '
     }
   }
 
+  const buildGeminiContents = async () => {
+    const contents = [];
+    for (const m of messages) {
+      const parts = [];
+      if (m.text && m.text.trim()) parts.push({ text: m.text.trim() });
+      else if (m.role === 'user' && m.imageDataUrl) parts.push({ text: '请结合这张参考图进行分析和回复。' });
+      if (m.role === 'user' && m.imageDataUrl) {
+        const safeImg = await ensureVisionCompatibleImage(m.imageDataUrl, 1280, 0.85);
+        const inlineData = dataUrlToInlineData(safeImg);
+        if (inlineData) parts.push({ inlineData });
+      }
+      if (parts.length) {
+        contents.push({ role: m.role === 'assistant' ? 'model' : 'user', parts });
+      }
+    }
+    return contents;
+  };
+
+  let explicitReasoning = '';
   let rawContent = '';
+  let receivedAnyChunk = false;
+
+  const emitProgress = (isFinal = false) => {
+    const parsed = splitInlineThinkTags(rawContent, explicitReasoning, isFinal);
+    if (typeof onUpdate === 'function') {
+      onUpdate({ text: parsed.text, reasoning: parsed.reasoning, isFinal });
+    }
+    return parsed;
+  };
+
+  const runGeminiNativeStream = async () => {
+    const contents = await buildGeminiContents();
+    const endpoint = buildGeminiNativeEndpoint(base, model, true);
+    const url = `${endpoint}?alt=sse&key=${encodeURIComponent(apiKey)}`;
+    const body = { contents, generationConfig: { temperature: 0.6 } };
+    if (systemPrompt && systemPrompt.trim()) {
+      body.systemInstruction = { parts: [{ text: systemPrompt.trim() }] };
+    }
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (!res.ok) {
+      const errTxt = await res.text().catch(() => '');
+      throw new Error(`请求失败 (${res.status})：${errTxt.slice(0, 220) || res.statusText}`);
+    }
+    await readSseResponse(res, (chunk) => {
+      const list = Array.isArray(chunk) ? chunk : [chunk];
+      for (const item of list) {
+        const parts = item?.candidates?.[0]?.content?.parts;
+        if (!Array.isArray(parts)) continue;
+        for (const p of parts) {
+          if (!p || typeof p.text !== 'string') continue;
+          receivedAnyChunk = true;
+          if (p.thought === true) explicitReasoning += p.text;
+          else rawContent += p.text;
+        }
+      }
+      emitProgress(false);
+    }, signal);
+    return emitProgress(true);
+  };
+
+  const runNonStreamFallback = async () => {
+    try {
+      const data = await smartHttpJson({
+        url: `${base}/chat/completions`,
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: {
+          model,
+          temperature: 0.6,
+          messages: apiMessages,
+        },
+        timeoutMs: 300000,
+      });
+      const parsed = extractOpenAiMessageParts(data?.choices?.[0]?.message);
+      explicitReasoning = parsed.reasoning;
+      rawContent = parsed.text;
+      return emitProgress(true);
+    } catch (err) {
+      if (!shouldUseGeminiNativeFallback(err?.message)) throw err;
+      const contents = await buildGeminiContents();
+      const endpoint = buildGeminiNativeEndpoint(base, model, false);
+      const body = { contents, generationConfig: { temperature: 0.6 } };
+      if (systemPrompt && systemPrompt.trim()) {
+        body.systemInstruction = { parts: [{ text: systemPrompt.trim() }] };
+      }
+      const data = await smartHttpJson({
+        url: `${endpoint}?key=${encodeURIComponent(apiKey)}`,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body,
+        timeoutMs: 300000,
+      });
+      const parsed = extractGeminiParts(data?.candidates?.[0]?.content?.parts);
+      explicitReasoning = parsed.reasoning;
+      rawContent = parsed.text;
+      return emitProgress(true);
+    }
+  };
+
+  let result;
   try {
-    const data = await smartHttpJson({
-      url: `${base}/chat/completions`,
+    const res = await fetch(`${base}/chat/completions`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
+        Accept: 'text/event-stream, application/json',
       },
-      body: {
+      body: JSON.stringify({
         model,
         temperature: 0.6,
-        max_tokens: 1800,
+        stream: true,
         messages: apiMessages,
-      },
-      timeoutMs: 90000,
+      }),
+      signal,
     });
-    rawContent = data?.choices?.[0]?.message?.content;
-  } catch (err) {
-    if (shouldUseGeminiNativeFallback(err?.message)) {
-      const contents = [];
-      for (const m of messages) {
-        const parts = [];
-        if (m.text && m.text.trim()) parts.push({ text: m.text.trim() });
-        else if (m.role === 'user' && m.imageDataUrl) parts.push({ text: '请结合这张参考图进行分析和回复。' });
-        if (m.role === 'user' && m.imageDataUrl) {
-          const safeImg = await ensureVisionCompatibleImage(m.imageDataUrl, 1280, 0.85);
-          const inlineData = dataUrlToInlineData(safeImg);
-          if (inlineData) parts.push({ inlineData });
-        }
-        if (parts.length) {
-          contents.push({ role: m.role === 'assistant' ? 'model' : 'user', parts });
-        }
+
+    if (!res.ok) {
+      const errTxt = await res.text().catch(() => '');
+      const httpErr = new Error(`请求失败 (${res.status})：${errTxt.slice(0, 220) || res.statusText}`);
+      if (shouldUseGeminiNativeFallback(httpErr.message)) {
+        result = await runGeminiNativeStream();
+      } else {
+        throw httpErr;
       }
-      rawContent = await callGeminiNativeGenerateContent({
-        baseUrl: base,
-        apiKey,
-        model,
-        systemPrompt,
-        contents,
-        temperature: 0.6,
-        maxOutputTokens: 1800,
-      });
+    } else {
+      await readSseResponse(res, (chunk, isWholeJson) => {
+        if (chunk?.error?.message) {
+          throw new Error(String(chunk.error.message));
+        }
+        if (isWholeJson && chunk?.choices?.[0]?.message) {
+          receivedAnyChunk = true;
+          const parsed = extractOpenAiMessageParts(chunk.choices[0].message);
+          explicitReasoning = parsed.reasoning;
+          rawContent = parsed.text;
+          emitProgress(false);
+          return;
+        }
+        const delta = chunk?.choices?.[0]?.delta;
+        if (!delta) return;
+        const rPart = delta.reasoning_content ?? delta.reasoning ?? delta.thought;
+        if (typeof rPart === 'string' && rPart) {
+          receivedAnyChunk = true;
+          explicitReasoning += rPart;
+        }
+        if (typeof delta.content === 'string' && delta.content) {
+          receivedAnyChunk = true;
+          rawContent += delta.content;
+        } else if (Array.isArray(delta.content)) {
+          for (const p of delta.content) {
+            if (typeof p === 'string') {
+              receivedAnyChunk = true;
+              rawContent += p;
+            } else if (p && typeof p.text === 'string') {
+              receivedAnyChunk = true;
+              if (p.type === 'thinking' || p.thought === true) explicitReasoning += p.text;
+              else rawContent += p.text;
+            }
+          }
+        }
+        emitProgress(false);
+      }, signal);
+      result = emitProgress(true);
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError' || signal?.aborted) {
+      throw err;
+    }
+    // 浏览器直连流式若触发跨域/网络拦截且尚未收到任何分片，自动回退至原生通道
+    if (!receivedAnyChunk && err instanceof TypeError) {
+      result = await runNonStreamFallback();
     } else {
       throw err;
     }
   }
-  if (!rawContent) {
+
+  const finalText = String(result?.text || '').trim();
+  const finalReasoning = String(result?.reasoning || '').trim();
+  if (!finalText && !finalReasoning) {
     throw new Error('模型未返回有效内容，请稍后重试或检查模型配置');
   }
-  return Array.isArray(rawContent)
-    ? rawContent.map((p) => p.text || '').join('\n').trim()
-    : String(rawContent).trim();
+  return { text: finalText, reasoning: finalReasoning };
 }

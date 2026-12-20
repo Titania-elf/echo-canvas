@@ -75,6 +75,7 @@ const state = {
   workshopAttachImg: '',
   workshopAttachLabel: '',
   workshopSending: false,
+  workshopAbortController: null,
   isGenerating: false,
   updater: {
     nativeState: null,
@@ -1304,29 +1305,111 @@ function applyWorkshopReplyToStudio(msg, autoGenerate = false) {
   }
 }
 
-function renderWorkshopMessages() {
+function updateWorkshopSendButtonUI() {
+  const btn = $('btn-ws-send');
+  if (!btn) return;
+  if (state.workshopSending) {
+    btn.disabled = false;
+    btn.textContent = '停止';
+    btn.classList.add('ws-stop-mode');
+    btn.title = '停止当前生成';
+  } else {
+    btn.disabled = false;
+    btn.textContent = '发送';
+    btn.classList.remove('ws-stop-mode');
+    btn.title = '发送消息';
+  }
+}
+
+function stopWorkshopStreaming() {
+  if (state.workshopAbortController) {
+    try {
+      state.workshopAbortController.abort();
+    } catch (_) {}
+  }
+}
+
+function buildWorkshopThinkLabel(m) {
+  const len = (m.reasoning || '').length;
+  if (m.pending && !m.text) return len > 0 ? `正在思考…（已输出 ${len} 字）` : '正在思考…';
+  return len > 0 ? `思考过程（${len} 字）` : '思考过程';
+}
+
+function renderWorkshopMessages({ keepScroll = false } = {}) {
   const box = $('workshop-messages');
   if (!box) return;
   const heroHtml = state.workshopMessages.length === 0 ? buildWorkshopAtelierHeroHtml() : '';
 
   const msgsHtml = state.workshopMessages.map((m, idx) => {
     const imgHtml = m.imageDataUrl ? `<img class="ws-msg-img" src="${escapeHtml(m.imageDataUrl)}" alt="参考图" />` : '';
-    const actionsHtml = m.role === 'assistant' && !m.pending ? `
-      <div class="ws-msg-actions">
-        <button type="button" class="ws-msg-btn" data-ws-copy="${idx}">复制</button>
-        <button type="button" class="ws-msg-btn primary" data-ws-apply="${idx}">填入绘境</button>
-        <button type="button" class="ws-msg-btn gen" data-ws-gen="${idx}">直接生图</button>
-      </div>` : '';
+    const hasReasoning = Boolean(m.reasoning && m.reasoning.trim());
+    const thinkHtml = m.role === 'assistant' && hasReasoning ? `
+      <details class="ws-think-box ${m.pending && !m.text ? 'thinking' : ''}" data-ws-think-idx="${idx}" ${m.thinkOpen ? 'open' : ''}>
+        <summary class="ws-think-summary">
+          <span class="ws-think-dot"></span>
+          <span class="ws-think-label">${escapeHtml(buildWorkshopThinkLabel(m))}</span>
+        </summary>
+        <div class="ws-think-body">${escapeHtml(m.reasoning)}</div>
+      </details>` : '';
+
+    let bubbleHtml = '';
+    if (m.role === 'assistant' && m.error && !m.text) {
+      bubbleHtml = `
+        <div class="ws-bubble ws-bubble-error">
+          <div class="ws-err-title">请求未完成</div>
+          <div class="ws-err-desc">${escapeHtml(m.errorText || '连接或接口异常，请检查配置后重试')}</div>
+        </div>`;
+    } else if (m.role === 'assistant' && m.pending && !m.text) {
+      const waitText = hasReasoning
+        ? '思考中，稍后输出正文…'
+        : (m.isReverse ? '正在连接模型并反推融合…' : '正在连接模型…');
+      bubbleHtml = `<div class="ws-bubble ws-bubble-pending"><span class="ws-stream-pulse"></span><span>${escapeHtml(waitText)}</span></div>`;
+    } else if (m.role === 'assistant' && m.stopped && !m.text) {
+      bubbleHtml = `<div class="ws-bubble ws-bubble-stopped">已停止生成</div>`;
+    } else {
+      const caret = m.role === 'assistant' && m.pending ? '<span class="ws-stream-caret"></span>' : '';
+      bubbleHtml = `<div class="ws-bubble">${escapeHtml(m.text || '')}${caret}</div>`;
+    }
+
+    const noticeHtml = m.role === 'assistant' && !m.pending && m.text && (m.error || m.stopped)
+      ? `<div class="ws-msg-notice ${m.error ? 'err' : ''}">${escapeHtml(m.error ? `中途异常：${m.errorText || '连接中断'}` : '已手动停止生成')}</div>`
+      : '';
+
+    let actionsHtml = '';
+    if (m.role === 'assistant' && !m.pending) {
+      const btns = [];
+      if (m.text && !(m.error && !m.text)) {
+        btns.push(`<button type="button" class="ws-msg-btn" data-ws-copy="${idx}">复制</button>`);
+        btns.push(`<button type="button" class="ws-msg-btn primary" data-ws-apply="${idx}">填入绘境</button>`);
+        btns.push(`<button type="button" class="ws-msg-btn gen" data-ws-gen="${idx}">直接生图</button>`);
+      }
+      if (m.error || m.stopped) {
+        btns.push(`<button type="button" class="ws-msg-btn retry" data-ws-retry="${idx}">重新发起</button>`);
+      } else {
+        btns.push(`<button type="button" class="ws-msg-btn" data-ws-retry="${idx}">重试</button>`);
+      }
+      actionsHtml = `<div class="ws-msg-actions">${btns.join('')}</div>`;
+    }
+
     return `
-      <div class="ws-msg ${m.role}">
+      <div class="ws-msg ${m.role}" data-ws-msg-idx="${idx}">
         ${imgHtml}
-        <div class="ws-bubble">${escapeHtml(m.text || '')}</div>
+        ${thinkHtml}
+        ${bubbleHtml}
+        ${noticeHtml}
         ${actionsHtml}
       </div>`;
   }).join('');
 
   box.innerHTML = heroHtml + msgsHtml;
   $('btn-ws-hero-switch')?.addEventListener('click', openWorkshopOcShowcase);
+
+  box.querySelectorAll('[data-ws-think-idx]').forEach((el) => {
+    el.addEventListener('toggle', () => {
+      const m = state.workshopMessages[Number(el.dataset.wsThinkIdx)];
+      if (m) m.thinkOpen = el.open;
+    });
+  });
 
   box.querySelectorAll('[data-ws-copy]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1356,7 +1439,63 @@ function renderWorkshopMessages() {
     btn.addEventListener('click', () => applyWorkshopReplyToStudio(state.workshopMessages[Number(btn.dataset.wsGen)], true));
   });
 
-  box.scrollTop = box.scrollHeight;
+  box.querySelectorAll('[data-ws-retry]').forEach((btn) => {
+    btn.addEventListener('click', () => retryWorkshopMessage(Number(btn.dataset.wsRetry)));
+  });
+
+  if (!keepScroll) {
+    box.scrollTop = box.scrollHeight;
+  }
+}
+
+let wsStreamRaf = 0;
+function scheduleWorkshopStreamRender(targetMsg) {
+  if (wsStreamRaf) return;
+  wsStreamRaf = requestAnimationFrame(() => {
+    wsStreamRaf = 0;
+    const box = $('workshop-messages');
+    if (!box) return;
+    const idx = state.workshopMessages.indexOf(targetMsg);
+    if (idx < 0) return;
+    const nearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 120;
+    const msgEl = box.querySelector(`[data-ws-msg-idx="${idx}"]`);
+    if (!msgEl) {
+      renderWorkshopMessages({ keepScroll: !nearBottom });
+      return;
+    }
+
+    const hasReasoning = Boolean(targetMsg.reasoning && targetMsg.reasoning.trim());
+    let thinkEl = msgEl.querySelector('.ws-think-box');
+    if (hasReasoning) {
+      if (!thinkEl) {
+        renderWorkshopMessages({ keepScroll: !nearBottom });
+        return;
+      }
+      thinkEl.classList.toggle('thinking', Boolean(targetMsg.pending && !targetMsg.text));
+      const labelEl = thinkEl.querySelector('.ws-think-label');
+      if (labelEl) labelEl.textContent = buildWorkshopThinkLabel(targetMsg);
+      const bodyEl = thinkEl.querySelector('.ws-think-body');
+      if (bodyEl) {
+        bodyEl.textContent = targetMsg.reasoning;
+        if (thinkEl.open) bodyEl.scrollTop = bodyEl.scrollHeight;
+      }
+    }
+
+    const bubbleEl = msgEl.querySelector('.ws-bubble');
+    if (bubbleEl) {
+      if (targetMsg.text) {
+        bubbleEl.classList.remove('ws-bubble-pending', 'ws-bubble-error', 'ws-bubble-stopped');
+        bubbleEl.innerHTML = `${escapeHtml(targetMsg.text)}<span class="ws-stream-caret"></span>`;
+      } else if (hasReasoning) {
+        bubbleEl.classList.add('ws-bubble-pending');
+        bubbleEl.innerHTML = '<span class="ws-stream-pulse"></span><span>思考中，稍后输出正文…</span>';
+      }
+    }
+
+    if (nearBottom) {
+      box.scrollTop = box.scrollHeight;
+    }
+  });
 }
 
 function buildWorkshopSystemPrompt({ isReverse = false } = {}) {
@@ -1419,8 +1558,13 @@ function syncCurrentWorkshopSession({ persist = true } = {}) {
     .map((m) => ({
       role: m.role,
       text: String(m.text || ''),
+      reasoning: String(m.reasoning || ''),
       imageDataUrl: m.imageDataUrl || '',
       fusedOc: Boolean(m.fusedOc),
+      isReverse: Boolean(m.isReverse),
+      error: Boolean(m.error),
+      errorText: String(m.errorText || ''),
+      stopped: Boolean(m.stopped),
       ts: m.ts || Date.now(),
     }));
 
@@ -1612,6 +1756,98 @@ function renderWorkshopHistoryModal() {
   });
 }
 
+async function executeWorkshopStream(targetMsg, history, { isReverse = false } = {}) {
+  const controller = new AbortController();
+  state.workshopAbortController = controller;
+  state.workshopSending = true;
+  updateWorkshopSendButtonUI();
+  renderWorkshopMessages();
+
+  try {
+    const hasImg = history.some((m) => m.role === 'user' && m.imageDataUrl);
+    const result = await chatWithAI({
+      visionConfig: state.settings.vision,
+      messages: history,
+      systemPrompt: buildWorkshopSystemPrompt({ isReverse: isReverse || hasImg }),
+      signal: controller.signal,
+      onUpdate: ({ text, reasoning }) => {
+        targetMsg.text = text || '';
+        targetMsg.reasoning = reasoning || '';
+        if (reasoning && targetMsg.thinkOpen === undefined) {
+          targetMsg.thinkOpen = true;
+        }
+        scheduleWorkshopStreamRender(targetMsg);
+      },
+    });
+    targetMsg.text = result.text || '';
+    targetMsg.reasoning = result.reasoning || '';
+    targetMsg.pending = false;
+    targetMsg.error = false;
+    targetMsg.errorText = '';
+    targetMsg.stopped = false;
+    targetMsg.ts = Date.now();
+    syncCurrentWorkshopSession({ persist: true });
+  } catch (err) {
+    targetMsg.pending = false;
+    targetMsg.ts = Date.now();
+    if (err?.name === 'AbortError' || controller.signal.aborted) {
+      targetMsg.stopped = true;
+      targetMsg.error = false;
+      targetMsg.errorText = '';
+      showToast('已停止生成');
+    } else {
+      targetMsg.error = true;
+      targetMsg.stopped = false;
+      targetMsg.errorText = err?.message || '发送失败，请检查 AI 接口配置';
+      showToast(targetMsg.errorText, 3800);
+    }
+    syncCurrentWorkshopSession({ persist: true });
+  } finally {
+    if (wsStreamRaf) {
+      cancelAnimationFrame(wsStreamRaf);
+      wsStreamRaf = 0;
+    }
+    state.workshopAbortController = null;
+    state.workshopSending = false;
+    updateWorkshopSendButtonUI();
+    renderWorkshopMessages();
+  }
+}
+
+async function retryWorkshopMessage(assistantIdx) {
+  if (state.workshopSending) {
+    showToast('AI 正在回复中，请先停止或等待完成');
+    return;
+  }
+  const targetMsg = state.workshopMessages[assistantIdx];
+  if (!targetMsg || targetMsg.role !== 'assistant') return;
+
+  const history = state.workshopMessages
+    .slice(0, assistantIdx)
+    .filter((m) => m && !m.pending && !m.error && (m.text || m.imageDataUrl));
+  if (!history.length) {
+    showToast('没有可重新发起的提问内容');
+    return;
+  }
+
+  const oc = getWorkshopOc();
+  const prevUser = [...history].reverse().find((m) => m.role === 'user');
+  const isReverse = Boolean(targetMsg.isReverse || prevUser?.imageDataUrl);
+
+  targetMsg.text = '';
+  targetMsg.reasoning = '';
+  targetMsg.pending = true;
+  targetMsg.error = false;
+  targetMsg.errorText = '';
+  targetMsg.stopped = false;
+  targetMsg.thinkOpen = true;
+  targetMsg.fusedOc = Boolean(oc);
+  targetMsg.isReverse = isReverse;
+  targetMsg.ts = Date.now();
+
+  await executeWorkshopStream(targetMsg, history, { isReverse });
+}
+
 async function sendWorkshopMessage(opts = {}) {
   if (state.workshopSending) return;
   const isReverse = Boolean(opts && opts.isReverse);
@@ -1634,32 +1870,23 @@ async function sendWorkshopMessage(opts = {}) {
 
   syncCurrentWorkshopSession({ persist: true });
 
-  const pendingMsg = { role: 'assistant', text: isReverse ? '正在反推并融合提示词…' : '正在思考…', pending: true, fusedOc: Boolean(oc), ts: Date.now() };
+  const history = state.workshopMessages.filter((m) => m && !m.pending && !m.error && (m.text || m.imageDataUrl));
+  const pendingMsg = {
+    role: 'assistant',
+    text: '',
+    reasoning: '',
+    pending: true,
+    error: false,
+    errorText: '',
+    stopped: false,
+    thinkOpen: true,
+    fusedOc: Boolean(oc),
+    isReverse: Boolean(isReverse || storedImg),
+    ts: Date.now(),
+  };
   state.workshopMessages.push(pendingMsg);
-  renderWorkshopMessages();
 
-  state.workshopSending = true;
-  if ($('btn-ws-send')) $('btn-ws-send').disabled = true;
-
-  try {
-    const history = state.workshopMessages.filter((m) => !m.pending);
-    const reply = await chatWithAI({
-      visionConfig: state.settings.vision,
-      messages: history,
-      systemPrompt: buildWorkshopSystemPrompt({ isReverse: isReverse || Boolean(storedImg) }),
-    });
-    pendingMsg.text = reply;
-    pendingMsg.pending = false;
-    pendingMsg.ts = Date.now();
-    syncCurrentWorkshopSession({ persist: true });
-  } catch (err) {
-    state.workshopMessages = state.workshopMessages.filter((m) => m !== pendingMsg);
-    showToast(err.message || '发送失败，请检查 AI 接口配置', 3800);
-  } finally {
-    state.workshopSending = false;
-    if ($('btn-ws-send')) $('btn-ws-send').disabled = false;
-    renderWorkshopMessages();
-  }
+  await executeWorkshopStream(pendingMsg, history, { isReverse: Boolean(isReverse || storedImg) });
 }
 
 const DEFAULT_WS_REVERSE_OC = '任务：请分析用户发送的参考图，提取其构图、镜头角度、动作姿态、光影氛围与背景环境，并将画面主体自然替换为上述挂载的 OC（按服装要求处理衣装），直接融合输出一段完整、连贯、可直接用于 AI 绘图的英文提示词，并用 ```text 代码块包住最终提示词，代码块外可附 1-2 句简短中文说明。';
@@ -4444,7 +4671,13 @@ function bindEvents() {
       sendWorkshopMessage();
     }
   });
-  $('btn-ws-send')?.addEventListener('click', () => sendWorkshopMessage());
+  $('btn-ws-send')?.addEventListener('click', () => {
+    if (state.workshopSending) {
+      stopWorkshopStreaming();
+    } else {
+      sendWorkshopMessage();
+    }
+  });
 
   $('btn-ws-open-prompt-manager')?.addEventListener('click', () => {
     $('ws-skill-popover')?.classList.remove('open');
