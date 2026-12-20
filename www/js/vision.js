@@ -75,6 +75,55 @@ async function ensureVisionCompatibleImage(dataUrl, maxSide = 1280, quality = 0.
     img.src = s;
   });
 }
+function shouldUseGeminiNativeFallback(errMsg) {
+  const m = String(errMsg || '').toLowerCase();
+  return m.includes('use the gemini api') || m.includes('only text content is supported');
+}
+
+function buildGeminiNativeEndpoint(rawBaseUrl, model) {
+  let root = normalizeApiBase(rawBaseUrl);
+  root = root.replace(/\/v1beta\/openai$/i, '').replace(/\/v1\/openai$/i, '').replace(/\/openai$/i, '').replace(/\/v1beta$/i, '').replace(/\/v1$/i, '');
+  const cleanModel = String(model || '').trim().replace(/^models\//i, '');
+  return `${root}/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
+}
+
+function dataUrlToInlineData(dataUrl) {
+  const m = String(dataUrl || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/);
+  if (!m) return null;
+  return { mimeType: m[1], data: m[2] };
+}
+
+async function callGeminiNativeGenerateContent({ baseUrl, apiKey, model, systemPrompt = '', contents = [], temperature = undefined, maxOutputTokens = undefined }) {
+  const endpoint = buildGeminiNativeEndpoint(baseUrl, model);
+  const body = { contents };
+  if (systemPrompt && systemPrompt.trim()) {
+    body.systemInstruction = { parts: [{ text: systemPrompt.trim() }] };
+  }
+  const genCfg = {};
+  if (typeof temperature === 'number') genCfg.temperature = temperature;
+  if (typeof maxOutputTokens === 'number') genCfg.maxOutputTokens = maxOutputTokens;
+  if (Object.keys(genCfg).length) body.generationConfig = genCfg;
+
+  const urlWithKey = `${endpoint}?key=${encodeURIComponent(apiKey)}`;
+  const data = await smartHttpJson({
+    url: urlWithKey,
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body,
+    timeoutMs: 90000,
+  });
+
+  const parts = data?.candidates?.[0]?.content?.parts;
+  const text = Array.isArray(parts) ? parts.map((p) => p?.text || '').join('\n').trim() : '';
+  if (!text) {
+    throw new Error('Gemini 原生接口未返回有效内容，请检查模型名称与配额');
+  }
+  return text;
+}
 export async function reversePromptImage({ imageDataUrl, visionConfig, keepRefOutfit = false, customSkillPrompt = '' }) {
   const base = normalizeApiBase(visionConfig.baseUrl);
   const apiKey = (visionConfig.apiKey || '').trim();
@@ -131,30 +180,46 @@ export async function reversePromptImage({ imageDataUrl, visionConfig, keepRefOu
     'Content-Type': 'application/json',
   };
 
-  let data;
+  let rawContent = '';
   try {
-    data = await smartHttpJson({
+    const data = await smartHttpJson({
       url: endpoint,
       method: 'POST',
       headers: reqHeaders,
       body: { model, temperature: 0.35, max_tokens: 900, messages },
       timeoutMs: 90000,
     });
+    rawContent = data?.choices?.[0]?.message?.content;
   } catch (err) {
-    if (String(err?.message || '').includes('(400)')) {
-      data = await smartHttpJson({
+    const msg = String(err?.message || '');
+    if (shouldUseGeminiNativeFallback(msg)) {
+      const inlineData = dataUrlToInlineData(safeImageUrl);
+      const userParts = [
+        { text: (customSkillPrompt || '').trim() ? '请按照系统规则分析这张参考图并输出提示词。' : '请分析这张参考图，按要求输出 JSON 格式的反推结果。' },
+      ];
+      if (inlineData) userParts.push({ inlineData });
+      rawContent = await callGeminiNativeGenerateContent({
+        baseUrl: base,
+        apiKey,
+        model,
+        systemPrompt: finalSystemPrompt,
+        contents: [{ role: 'user', parts: userParts }],
+        temperature: 0.35,
+        maxOutputTokens: 900,
+      });
+    } else if (msg.includes('(400)')) {
+      const data = await smartHttpJson({
         url: endpoint,
         method: 'POST',
         headers: reqHeaders,
         body: { model, messages },
         timeoutMs: 90000,
       });
+      rawContent = data?.choices?.[0]?.message?.content;
     } else {
       throw err;
     }
   }
-
-  const rawContent = data?.choices?.[0]?.message?.content;
   if (!rawContent) {
     throw new Error('视觉模型未返回有效内容，请检查模型是否支持看图');
   }
@@ -220,23 +285,53 @@ export async function chatWithAI({ visionConfig, messages = [], systemPrompt = '
     }
   }
 
-  const data = await smartHttpJson({
-    url: `${base}/chat/completions`,
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: {
-      model,
-      temperature: 0.6,
-      max_tokens: 1800,
-      messages: apiMessages,
-    },
-    timeoutMs: 90000,
-  });
-
-  const rawContent = data?.choices?.[0]?.message?.content;
+  let rawContent = '';
+  try {
+    const data = await smartHttpJson({
+      url: `${base}/chat/completions`,
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: {
+        model,
+        temperature: 0.6,
+        max_tokens: 1800,
+        messages: apiMessages,
+      },
+      timeoutMs: 90000,
+    });
+    rawContent = data?.choices?.[0]?.message?.content;
+  } catch (err) {
+    if (shouldUseGeminiNativeFallback(err?.message)) {
+      const contents = [];
+      for (const m of messages) {
+        const parts = [];
+        if (m.text && m.text.trim()) parts.push({ text: m.text.trim() });
+        else if (m.role === 'user' && m.imageDataUrl) parts.push({ text: '请结合这张参考图进行分析和回复。' });
+        if (m.role === 'user' && m.imageDataUrl) {
+          const safeImg = await ensureVisionCompatibleImage(m.imageDataUrl, 1280, 0.85);
+          const inlineData = dataUrlToInlineData(safeImg);
+          if (inlineData) parts.push({ inlineData });
+        }
+        if (parts.length) {
+          contents.push({ role: m.role === 'assistant' ? 'model' : 'user', parts });
+        }
+      }
+      rawContent = await callGeminiNativeGenerateContent({
+        baseUrl: base,
+        apiKey,
+        model,
+        systemPrompt,
+        contents,
+        temperature: 0.6,
+        maxOutputTokens: 1800,
+      });
+    } else {
+      throw err;
+    }
+  }
   if (!rawContent) {
     throw new Error('模型未返回有效内容，请稍后重试或检查模型配置');
   }
