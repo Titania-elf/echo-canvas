@@ -15,7 +15,7 @@ import {
   formatBytes,
 } from './updater.js';
 import { reversePromptImage, fetchVisionModels, chatWithAI } from './vision.js';
-import { generateWithNAI, isCustomNaiEndpoint, DEFAULT_NAI_BASE_URL } from './engine-nai.js';
+import { generateWithNAI, isCustomNaiEndpoint, isV4PlusNaiModel, DEFAULT_NAI_BASE_URL } from './engine-nai.js';
 import {
   generateWithComfyUI,
   syncComfyEnvironment,
@@ -51,8 +51,8 @@ const state = {
   ocs: [],
   gallery: [],
   workflows: [],
-  selectedOcId: null,
-  selectedOutfitId: null,
+  selectedOcIds: [],
+  selectedOutfitMap: {},
   refImageDataUrl: '',
   editingOcId: null,
   editingPortraitDataUrl: '',
@@ -69,8 +69,8 @@ const state = {
   defaultVisionSkillId: '',
   editingSkillId: null,
   workshopSkillId: '',
-  workshopOcId: '',
-  workshopOutfitId: '',
+  workshopOcIds: [],
+  workshopOutfitMap: {},
   workshopKeepRefOutfit: false,
   workshopMessages: [],
   workshopSessions: [],
@@ -301,13 +301,64 @@ function updateEngineUI() {
   updatePromptPreview();
 }
 
+function getSelectedOCs() {
+  const ids = Array.isArray(state.selectedOcIds) ? state.selectedOcIds : [];
+  return ids.map((id) => state.ocs.find((o) => o.id === id)).filter(Boolean);
+}
+
 function getSelectedOC() {
-  return state.ocs.find((o) => o.id === state.selectedOcId) || null;
+  return getSelectedOCs()[0] || null;
 }
 
 function getSelectedOutfit(oc) {
-  if (!oc || !state.selectedOutfitId) return null;
-  return (oc.outfits || []).find((f) => f.id === state.selectedOutfitId) || null;
+  if (!oc) return null;
+  const outfitId = state.selectedOutfitMap?.[oc.id];
+  if (!outfitId) return null;
+  return (oc.outfits || []).find((f) => f.id === outfitId) || null;
+}
+
+function clearStudioOCs() {
+  state.selectedOcIds = [];
+  state.selectedOutfitMap = {};
+}
+
+function setStudioSingleOC(ocId, outfitId) {
+  if (!ocId) { clearStudioOCs(); return; }
+  const oc = state.ocs.find((o) => o.id === ocId);
+  if (!oc) { clearStudioOCs(); return; }
+  state.selectedOcIds = [oc.id];
+  const resolved = outfitId !== undefined
+    ? (oc.outfits?.some((f) => f.id === outfitId) ? outfitId : null)
+    : (oc.outfits?.[0]?.id || null);
+  state.selectedOutfitMap = { [oc.id]: resolved };
+}
+
+function toggleStudioOC(ocId) {
+  if (!ocId) { clearStudioOCs(); return; }
+  const oc = state.ocs.find((o) => o.id === ocId);
+  if (!oc) return;
+  const idx = state.selectedOcIds.indexOf(ocId);
+  if (idx >= 0) {
+    state.selectedOcIds.splice(idx, 1);
+    delete state.selectedOutfitMap[ocId];
+  } else {
+    state.selectedOcIds.push(ocId);
+    if (!(ocId in state.selectedOutfitMap)) {
+      state.selectedOutfitMap[ocId] = oc.outfits?.[0]?.id || null;
+    }
+  }
+}
+
+function pruneStudioOCs() {
+  const validIds = new Set(state.ocs.map((o) => o.id));
+  state.selectedOcIds = (state.selectedOcIds || []).filter((id) => validIds.has(id));
+  const nextMap = {};
+  state.selectedOcIds.forEach((id) => {
+    const oc = state.ocs.find((o) => o.id === id);
+    const cur = state.selectedOutfitMap?.[id] || null;
+    nextMap[id] = cur && oc?.outfits?.some((f) => f.id === cur) ? cur : null;
+  });
+  state.selectedOutfitMap = nextMap;
 }
 
 function updatePromptEditorCharCount() {
@@ -336,8 +387,8 @@ function closePromptEditor() {
 }
 
 function updateCharRefVisibility() {
-  const oc = getSelectedOC();
-  const show = state.activeEngine === 'nai' && Boolean(oc?.portraitDataUrl);
+  const selectedOCs = getSelectedOCs();
+  const show = state.activeEngine === 'nai' && selectedOCs.some((o) => Boolean(o.portraitDataUrl));
   $('nai-charref-row').style.display = show ? 'block' : 'none';
 }
 
@@ -347,44 +398,111 @@ function getSelectedNaiRecipe() {
   return (state.naiRecipes || []).find((r) => r.id === id) || null;
 }
 
+function dedupeCsvSegments(list) {
+  const seen = new Set();
+  const out = [];
+  list.forEach((item) => {
+    const text = String(item || '').trim();
+    if (!text || seen.has(text)) return;
+    seen.add(text);
+    out.push(text);
+  });
+  return out;
+}
+
 function assemblePrompts() {
-  const oc = getSelectedOC();
-  const outfit = getSelectedOutfit(oc);
+  const selectedOCs = getSelectedOCs();
   const naiRecipe = state.activeEngine === 'nai' ? getSelectedNaiRecipe() : null;
   const sceneTags = $('input-scene-tags').value.trim();
   const extraTags = $('input-extra-tags').value.trim();
+  const isNaiMultiChar = state.activeEngine === 'nai'
+    && isV4PlusNaiModel(state.settings.nai?.model)
+    && selectedOCs.length >= 2;
+
+  if (isNaiMultiChar) {
+    const basePositiveParts = [];
+    if (naiRecipe?.artistTags?.trim()) basePositiveParts.push(naiRecipe.artistTags.trim());
+    if (naiRecipe?.positivePrompt?.trim()) basePositiveParts.push(naiRecipe.positivePrompt.trim());
+    if (sceneTags) basePositiveParts.push(sceneTags);
+    if (extraTags) basePositiveParts.push(extraTags);
+
+    const baseNegativeParts = [];
+    if (naiRecipe?.negativePrompt?.trim()) baseNegativeParts.push(naiRecipe.negativePrompt.trim());
+    if (state.customNegativePrompt?.trim()) baseNegativeParts.push(state.customNegativePrompt.trim());
+
+    const charPrompts = selectedOCs.map((oc) => {
+      const outfit = getSelectedOutfit(oc);
+      const pos = [oc.corePrompt?.trim(), outfit?.prompt?.trim()].filter(Boolean).join(', ');
+      const uc = (oc.negativePrompt || '').trim();
+      return { ocId: oc.id, ocName: oc.name, prompt: pos, uc };
+    });
+
+    const basePositive = basePositiveParts.join(', ');
+    const previewLines = [];
+    if (basePositive) previewLines.push(`[主画面] ${basePositive}`);
+    charPrompts.forEach((c, idx) => {
+      if (c.prompt) previewLines.push(`[角色${idx + 1} · ${c.ocName}] ${c.prompt}`);
+    });
+    const fullPositive = [basePositive, ...charPrompts.map((c) => c.prompt)].filter(Boolean).join(', ');
+
+    return {
+      positive: basePositive,
+      negative: baseNegativeParts.join(', '),
+      charPrompts,
+      previewText: previewLines.join('
+'),
+      fullPositive,
+    };
+  }
 
   const positiveParts = [];
   if (naiRecipe?.artistTags?.trim()) positiveParts.push(naiRecipe.artistTags.trim());
   if (naiRecipe?.positivePrompt?.trim()) positiveParts.push(naiRecipe.positivePrompt.trim());
-  if (oc?.corePrompt?.trim()) positiveParts.push(oc.corePrompt.trim());
-  if (outfit?.prompt?.trim()) positiveParts.push(outfit.prompt.trim());
+  selectedOCs.forEach((oc) => {
+    const outfit = getSelectedOutfit(oc);
+    if (oc?.corePrompt?.trim()) positiveParts.push(oc.corePrompt.trim());
+    if (outfit?.prompt?.trim()) positiveParts.push(outfit.prompt.trim());
+  });
   if (sceneTags) positiveParts.push(sceneTags);
   if (extraTags) positiveParts.push(extraTags);
 
   const negativeParts = [];
   if (naiRecipe?.negativePrompt?.trim()) negativeParts.push(naiRecipe.negativePrompt.trim());
   if (state.customNegativePrompt?.trim()) negativeParts.push(state.customNegativePrompt.trim());
-  if (oc?.negativePrompt?.trim()) negativeParts.push(oc.negativePrompt.trim());
+  selectedOCs.forEach((oc) => {
+    if (oc?.negativePrompt?.trim()) negativeParts.push(oc.negativePrompt.trim());
+  });
 
+  const joinedPositive = positiveParts.join(', ');
   return {
-    positive: positiveParts.join(', '),
-    negative: negativeParts.join(', '),
+    positive: joinedPositive,
+    negative: dedupeCsvSegments(negativeParts).join(', '),
+    charPrompts: [],
+    previewText: joinedPositive,
+    fullPositive: joinedPositive,
   };
 }
 
 function updatePromptPreview() {
-  const { positive } = assemblePrompts();
+  const { previewText } = assemblePrompts();
   const preview = $('prompt-preview-text');
-  if (preview) preview.textContent = positive || '（请先选择 OC 或输入画面描述）';
+  if (preview) preview.textContent = previewText || '（请先选择 OC 或输入画面描述）';
   updatePromptEditorCharCount();
 }
 
 function setWorkshopReferenceImage(dataUrl, label = '已附带参考图', { autoReverse = false } = {}) {
   if (!dataUrl) return;
-  if (!state.workshopOcId && state.selectedOcId && state.ocs.some((o) => o.id === state.selectedOcId)) {
-    state.workshopOcId = state.selectedOcId;
-    state.workshopOutfitId = state.selectedOutfitId || '';
+  if (!state.workshopOcIds.length && state.selectedOcIds.length) {
+    const validIds = state.selectedOcIds.filter((id) => state.ocs.some((o) => o.id === id));
+    if (validIds.length) {
+      state.workshopOcIds = [...validIds];
+      state.workshopOutfitMap = {};
+      validIds.forEach((id) => {
+        const oc = state.ocs.find((o) => o.id === id);
+        const stOutfit = state.selectedOutfitMap?.[id];
+        state.workshopOutfitMap[id] = stOutfit || oc?.outfits?.[0]?.id || '';
+      });
+    }
   }
   state.workshopAttachImg = dataUrl;
   state.workshopAttachLabel = label || '已附带参考图';
@@ -413,18 +531,25 @@ function renderStudioOCs() {
     return;
   }
 
+  pruneStudioOCs();
   const pillsHtml = [
-    `<button class="oc-pill ${state.selectedOcId === null ? 'active' : ''}" data-oc-id="">
+    `<button class="oc-pill ${state.selectedOcIds.length === 0 ? 'active' : ''}" data-oc-id="">
       <span class="oc-pill-avatar">无</span>
       <span class="oc-pill-name">自由创作</span>
     </button>`,
     ...state.ocs.map((oc) => {
+      const selIdx = state.selectedOcIds.indexOf(oc.id);
+      const isSel = selIdx >= 0;
       const avatar = oc.portraitDataUrl
         ? `<img class="oc-pill-avatar" src="${oc.portraitDataUrl}" alt="${escapeHtml(oc.name)}" />`
         : `<span class="oc-pill-avatar">${escapeHtml(oc.name.slice(0, 1))}</span>`;
-      return `<button class="oc-pill ${state.selectedOcId === oc.id ? 'active' : ''}" data-oc-id="${oc.id}">
+      const orderBadge = isSel && state.selectedOcIds.length >= 2
+        ? `<span class="oc-pill-order">${selIdx + 1}</span>`
+        : '';
+      return `<button class="oc-pill ${isSel ? 'active' : ''}" data-oc-id="${oc.id}">
         ${avatar}
         <span class="oc-pill-name">${escapeHtml(oc.name)}</span>
+        ${orderBadge}
       </button>`;
     }),
   ].join('');
@@ -432,33 +557,56 @@ function renderStudioOCs() {
   strip.innerHTML = pillsHtml;
   strip.querySelectorAll('.oc-pill').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const id = btn.dataset.ocId || null;
-      state.selectedOcId = id;
-      const oc = getSelectedOC();
-      state.selectedOutfitId = oc?.outfits?.[0]?.id || null;
+      toggleStudioOC(btn.dataset.ocId || '');
       renderStudioOCs();
       updatePromptPreview();
     });
   });
 
-  const oc = getSelectedOC();
+  const selectedOCs = getSelectedOCs();
+  const ocsWithOutfits = selectedOCs
+    .map((oc, idx) => ({ oc, idx }))
+    .filter(({ oc }) => Array.isArray(oc.outfits) && oc.outfits.length > 0);
   const outfitStrip = $('studio-outfit-strip');
-  if (oc && oc.outfits && oc.outfits.length > 0) {
+
+  if (ocsWithOutfits.length > 0) {
     outfitStrip.style.display = 'flex';
-    outfitStrip.innerHTML = [
-      `<button class="chip ${state.selectedOutfitId === null ? 'active' : ''}" data-outfit-id="">不限服装</button>`,
-      ...oc.outfits.map(
-        (f) => `<button class="chip ${state.selectedOutfitId === f.id ? 'active' : ''}" data-outfit-id="${f.id}">${escapeHtml(f.name)}</button>`
-      ),
-    ].join('');
+    if (selectedOCs.length === 1) {
+      const oc = selectedOCs[0];
+      const activeOutfitId = state.selectedOutfitMap?.[oc.id] || null;
+      outfitStrip.classList.remove('multi-oc');
+      outfitStrip.innerHTML = [
+        `<button class="chip ${activeOutfitId === null ? 'active' : ''}" data-oc-id="${oc.id}" data-outfit-id="">不限服装</button>`,
+        ...oc.outfits.map(
+          (f) => `<button class="chip ${activeOutfitId === f.id ? 'active' : ''}" data-oc-id="${oc.id}" data-outfit-id="${f.id}">${escapeHtml(f.name)}</button>`
+        ),
+      ].join('');
+    } else {
+      outfitStrip.classList.add('multi-oc');
+      outfitStrip.innerHTML = ocsWithOutfits.map(({ oc, idx }) => {
+        const activeOutfitId = state.selectedOutfitMap?.[oc.id] || null;
+        return `<div class="studio-outfit-group">
+          <span class="studio-outfit-group-label">${idx + 1}. ${escapeHtml(oc.name)}</span>
+          <div class="studio-outfit-group-chips">
+            <button class="chip ${activeOutfitId === null ? 'active' : ''}" data-oc-id="${oc.id}" data-outfit-id="">不限服装</button>
+            ${oc.outfits.map(
+              (f) => `<button class="chip ${activeOutfitId === f.id ? 'active' : ''}" data-oc-id="${oc.id}" data-outfit-id="${f.id}">${escapeHtml(f.name)}</button>`
+            ).join('')}
+          </div>
+        </div>`;
+      }).join('');
+    }
     outfitStrip.querySelectorAll('.chip').forEach((chip) => {
       chip.addEventListener('click', () => {
-        state.selectedOutfitId = chip.dataset.outfitId || null;
+        const ocId = chip.dataset.ocId;
+        if (!ocId) return;
+        state.selectedOutfitMap[ocId] = chip.dataset.outfitId || null;
         renderStudioOCs();
         updatePromptPreview();
       });
     });
   } else {
+    outfitStrip.classList.remove('multi-oc');
     outfitStrip.style.display = 'none';
   }
 
@@ -1143,13 +1291,32 @@ async function persistPromptSkills() {
   syncToEchoBridge({ silent: true });
 }
 
+function getWorkshopOcs() {
+  const ids = Array.isArray(state.workshopOcIds) ? state.workshopOcIds : [];
+  return ids.map((id) => state.ocs.find((o) => o.id === id)).filter(Boolean);
+}
+
 function getWorkshopOc() {
-  return state.ocs.find((o) => o.id === state.workshopOcId) || null;
+  return getWorkshopOcs()[0] || null;
 }
 
 function getWorkshopOutfit(oc) {
   if (!oc || !oc.outfits?.length) return null;
-  return oc.outfits.find((f) => f.id === state.workshopOutfitId) || oc.outfits[0];
+  const chosenId = state.workshopOutfitMap?.[oc.id];
+  return oc.outfits.find((f) => f.id === chosenId) || oc.outfits[0];
+}
+
+function pruneWorkshopOcs() {
+  const validIds = new Set(state.ocs.map((o) => o.id));
+  state.workshopOcIds = (state.workshopOcIds || []).filter((id) => validIds.has(id));
+  const nextMap = {};
+  state.workshopOcIds.forEach((id) => {
+    const oc = state.ocs.find((o) => o.id === id);
+    const curId = state.workshopOutfitMap?.[id] || '';
+    const matched = oc?.outfits?.find((f) => f.id === curId) || oc?.outfits?.[0] || null;
+    nextMap[id] = matched ? matched.id : '';
+  });
+  state.workshopOutfitMap = nextMap;
 }
 
 function openWorkshopOcShowcase() {
@@ -1168,9 +1335,21 @@ function closeWorkshopOcShowcase() {
 }
 
 function selectWorkshopOc(ocId) {
-  state.workshopOcId = ocId || '';
-  const oc = getWorkshopOc();
-  state.workshopOutfitId = oc?.outfits?.[0]?.id || '';
+  if (!ocId) {
+    state.workshopOcIds = [];
+    state.workshopOutfitMap = {};
+  } else {
+    const oc = state.ocs.find((o) => o.id === ocId);
+    if (!oc) return;
+    const idx = state.workshopOcIds.indexOf(ocId);
+    if (idx >= 0) {
+      state.workshopOcIds.splice(idx, 1);
+      delete state.workshopOutfitMap[ocId];
+    } else {
+      state.workshopOcIds.push(ocId);
+      state.workshopOutfitMap[ocId] = oc.outfits?.[0]?.id || '';
+    }
+  }
   renderWorkshopSelectors();
   renderWorkshopMessages();
 }
@@ -1179,29 +1358,38 @@ function renderWorkshopSelectors() {
   if (state.workshopSkillId && !state.promptSkills.some((s) => s.id === state.workshopSkillId)) {
     state.workshopSkillId = '';
   }
-  if (state.workshopOcId && !state.ocs.some((o) => o.id === state.workshopOcId)) {
-    state.workshopOcId = '';
-    state.workshopOutfitId = '';
-  }
-  const oc = getWorkshopOc();
+  pruneWorkshopOcs();
+  const ocs = getWorkshopOcs();
+  const oc = ocs[0] || null;
   const outfit = getWorkshopOutfit(oc);
-  if (oc && outfit) state.workshopOutfitId = outfit.id;
   const skill = state.promptSkills.find((s) => s.id === state.workshopSkillId) || null;
 
   // 1. Topbar OC trigger
   const avSlot = $('ws-topbar-oc-avatar');
   if (avSlot) {
-    avSlot.innerHTML = oc
-      ? (oc.portraitDataUrl
+    if (ocs.length === 0) {
+      avSlot.innerHTML = `<span class="ws-oc-trigger-avatar">纯</span>`;
+    } else if (ocs.length === 1) {
+      avSlot.innerHTML = oc.portraitDataUrl
         ? `<img class="ws-oc-trigger-avatar" src="${oc.portraitDataUrl}" alt="${escapeHtml(oc.name)}" />`
-        : `<span class="ws-oc-trigger-avatar">${escapeHtml(oc.name.slice(0, 1))}</span>`)
-      : `<span class="ws-oc-trigger-avatar">纯</span>`;
+        : `<span class="ws-oc-trigger-avatar">${escapeHtml(oc.name.slice(0, 1))}</span>`;
+    } else {
+      const stackHtml = ocs.slice(0, 3).map((item) => (item.portraitDataUrl
+        ? `<img class="ws-oc-trigger-avatar" src="${item.portraitDataUrl}" alt="${escapeHtml(item.name)}" />`
+        : `<span class="ws-oc-trigger-avatar">${escapeHtml(item.name.slice(0, 1))}</span>`
+      )).join('');
+      avSlot.innerHTML = `<span class="ws-oc-trigger-stack">${stackHtml}</span>`;
+    }
   }
-  if ($('ws-topbar-oc-name')) $('ws-topbar-oc-name').textContent = oc ? oc.name : '未挂载角色';
+  if ($('ws-topbar-oc-name')) {
+    if (ocs.length === 0) $('ws-topbar-oc-name').textContent = '未挂载角色';
+    else if (ocs.length === 1) $('ws-topbar-oc-name').textContent = oc.name;
+    else $('ws-topbar-oc-name').textContent = ocs.length <= 2 ? ocs.map((o) => o.name).join(' + ') : `${ocs[0].name} 等 ${ocs.length} 人`;
+  }
   if ($('ws-topbar-oc-outfit')) {
-    $('ws-topbar-oc-outfit').textContent = oc
-      ? (state.workshopKeepRefOutfit ? '沿用参考图服装' : (outfit?.name || '默认形象'))
-      : '纯反推 / 自由创作';
+    if (ocs.length === 0) $('ws-topbar-oc-outfit').textContent = '纯反推 / 自由创作';
+    else if (ocs.length === 1) $('ws-topbar-oc-outfit').textContent = state.workshopKeepRefOutfit ? '沿用参考图服装' : (outfit?.name || '默认形象');
+    else $('ws-topbar-oc-outfit').textContent = state.workshopKeepRefOutfit ? `${ocs.length} 位角色 · 沿用参考图服装` : `共挂载 ${ocs.length} 位角色`;
   }
 
   // 2. Compact Skill Pill & Popover
@@ -1244,15 +1432,19 @@ function renderWorkshopSelectors() {
   const rail = $('ws-desktop-oc-list');
   if (rail) {
     rail.innerHTML = [
-      ...state.ocs.map((o) => `
-        <button type="button" class="ws-rail-card ${state.workshopOcId === o.id ? 'selected' : ''}" data-ws-rail-oc="${escapeHtml(o.id)}">
+      ...state.ocs.map((o) => {
+        const selIdx = state.workshopOcIds.indexOf(o.id);
+        const isSel = selIdx >= 0;
+        const badgeHtml = isSel && state.workshopOcIds.length >= 2 ? ` <span class="oc-pill-order">${selIdx + 1}</span>` : '';
+        return `<button type="button" class="ws-rail-card ${isSel ? 'selected' : ''}" data-ws-rail-oc="${escapeHtml(o.id)}">
           ${o.portraitDataUrl ? `<img class="ws-rail-thumb" src="${o.portraitDataUrl}" alt="${escapeHtml(o.name)}" />` : `<div class="ws-rail-thumb">${escapeHtml(o.name.slice(0, 1))}</div>`}
           <div class="ws-rail-info">
-            <div class="ws-rail-name">${escapeHtml(o.name)}</div>
+            <div class="ws-rail-name">${escapeHtml(o.name)}${badgeHtml}</div>
             <div class="ws-rail-meta">${escapeHtml(o.outfits?.length ? o.outfits.map((f) => f.name).join(' · ') : (o.corePrompt || '已建档角色'))}</div>
           </div>
-        </button>`),
-      `<button type="button" class="ws-rail-card ${!state.workshopOcId ? 'selected' : ''}" data-ws-rail-oc="">
+        </button>`;
+      }),
+      `<button type="button" class="ws-rail-card ${ocs.length === 0 ? 'selected' : ''}" data-ws-rail-oc="">
         <div class="ws-rail-thumb">纯</div>
         <div class="ws-rail-info">
           <div class="ws-rail-name">不挂载角色</div>
@@ -1271,30 +1463,30 @@ function renderWorkshopSelectors() {
   const grid = $('ws-oc-showcase-grid');
   if (grid) {
     const ocCards = state.ocs.map((o) => {
-      const isSel = state.workshopOcId === o.id;
+      const selIdx = state.workshopOcIds.indexOf(o.id);
+      const isSel = selIdx >= 0;
+      const badgeLabel = isSel ? (ocs.length >= 2 ? `角色 ${selIdx + 1}` : '当前挂载') : '可多选';
       const tags = (o.outfits || []).slice(0, 3).map((f) => `<span class="ws-oc-tag">${escapeHtml(f.name)}</span>`).join('') || '<span class="ws-oc-tag">默认档案</span>';
-      return `
-        <button type="button" class="ws-oc-card ${isSel ? 'selected' : ''}" data-ws-pick-oc="${escapeHtml(o.id)}">
-          <div class="ws-oc-card-media">
-            ${o.portraitDataUrl ? `<img src="${o.portraitDataUrl}" alt="${escapeHtml(o.name)}" />` : `<div class="ws-oc-card-monogram">${escapeHtml(o.name.slice(0, 1))}</div>`}
-            <span class="ws-oc-card-badge">${isSel ? '当前挂载' : '选择'}</span>
-            <div class="ws-oc-card-scrim">
-              <div class="ws-oc-card-name">${escapeHtml(o.name)}</div>
-              <div class="ws-oc-card-sub">${escapeHtml(o.outfits?.length ? `${o.outfits.length} 套衣装` : '已保存外貌设定')}</div>
-            </div>
+      return `<button type="button" class="ws-oc-card ${isSel ? 'selected' : ''}" data-ws-pick-oc="${escapeHtml(o.id)}">
+        <div class="ws-oc-card-media">
+          ${o.portraitDataUrl ? `<img src="${o.portraitDataUrl}" alt="${escapeHtml(o.name)}" />` : `<div class="ws-oc-card-monogram">${escapeHtml(o.name.slice(0, 1))}</div>`}
+          <span class="ws-oc-card-badge">${badgeLabel}</span>
+          <div class="ws-oc-card-scrim">
+            <div class="ws-oc-card-name">${escapeHtml(o.name)}</div>
+            <div class="ws-oc-card-sub">${escapeHtml(o.outfits?.length ? `${o.outfits.length} 套衣装` : '已保存外貌设定')}</div>
           </div>
-          <div class="ws-oc-card-foot">${tags}</div>
-        </button>`;
-    }).join('');
-    const noneCard = `
-      <button type="button" class="ws-oc-card ws-oc-card-none ${!state.workshopOcId ? 'selected' : ''}" data-ws-pick-oc="">
-        <div class="ws-oc-none-body">
-          <div class="ws-oc-none-icon">纯</div>
-          <div style="font-size:13.5px;font-weight:700;color:var(--text);">不挂载角色</div>
-          <div style="font-size:11px;color:var(--muted);line-height:1.45;">纯反推参考图，或自由编写非 OC 提示词</div>
         </div>
-        <div class="ws-oc-card-foot"><span class="ws-oc-tag">纯反推</span><span class="ws-oc-tag">自由创作</span></div>
+        <div class="ws-oc-card-foot">${tags}</div>
       </button>`;
+    }).join('');
+    const noneCard = `<button type="button" class="ws-oc-card ws-oc-card-none ${ocs.length === 0 ? 'selected' : ''}" data-ws-pick-oc="">
+      <div class="ws-oc-none-body">
+        <div class="ws-oc-none-icon">纯</div>
+        <div style="font-size:13.5px;font-weight:700;color:var(--text);">清空挂载</div>
+        <div style="font-size:11px;color:var(--muted);line-height:1.45;">纯反推参考图，或自由编写非 OC 提示词</div>
+      </div>
+      <div class="ws-oc-card-foot"><span class="ws-oc-tag">纯反推</span><span class="ws-oc-tag">自由创作</span></div>
+    </button>`;
     grid.innerHTML = ocCards + noneCard;
     grid.querySelectorAll('[data-ws-pick-oc]').forEach((btn) => {
       btn.addEventListener('click', () => selectWorkshopOc(btn.dataset.wsPickOc || ''));
@@ -1303,21 +1495,30 @@ function renderWorkshopSelectors() {
 
   const outfitPanel = $('ws-oc-outfit-panel');
   if (outfitPanel) {
-    if (oc) {
+    if (ocs.length > 0) {
       outfitPanel.style.display = 'flex';
-      const outfitsHtml = (oc.outfits || []).length
-        ? `<div class="ws-outfit-pills">${oc.outfits.map((f) => `<button type="button" class="ws-outfit-pill ${!state.workshopKeepRefOutfit && state.workshopOutfitId === f.id ? 'active' : ''}" data-ws-outfit="${escapeHtml(f.id)}">${escapeHtml(f.name)}</button>`).join('')}</div>`
-        : `<div style="font-size:11.5px;color:var(--muted);">该角色暂未添加多套衣装，将使用默认外貌词</div>`;
+      const bodyHtml = ocs.length >= 2
+        ? ocs.map((item, idx) => {
+          const activeId = state.workshopOutfitMap?.[item.id] || '';
+          const pills = (item.outfits || []).length
+            ? `<div class="ws-outfit-pills">${item.outfits.map((f) => `<button type="button" class="ws-outfit-pill ${!state.workshopKeepRefOutfit && activeId === f.id ? 'active' : ''}" data-ws-outfit-oc="${escapeHtml(item.id)}" data-ws-outfit="${escapeHtml(f.id)}">${escapeHtml(f.name)}</button>`).join('')}</div>`
+            : `<div style="font-size:11.5px;color:var(--muted);">该角色暂未添加多套衣装，将使用默认外貌词</div>`;
+          return `<div class="ws-outfit-group"><div class="ws-outfit-group-title">${idx + 1}. ${escapeHtml(item.name)}的衣装搭配</div>${pills}</div>`;
+        }).join('')
+        : ((oc.outfits || []).length
+          ? `<div class="ws-outfit-pills">${oc.outfits.map((f) => `<button type="button" class="ws-outfit-pill ${!state.workshopKeepRefOutfit && state.workshopOutfitMap?.[oc.id] === f.id ? 'active' : ''}" data-ws-outfit-oc="${escapeHtml(oc.id)}" data-ws-outfit="${escapeHtml(f.id)}">${escapeHtml(f.name)}</button>`).join('')}</div>`
+          : `<div style="font-size:11.5px;color:var(--muted);">该角色暂未添加多套衣装，将使用默认外貌词</div>`);
       outfitPanel.innerHTML = `
         <div class="ws-outfit-head">
-          <span class="ws-outfit-title">${escapeHtml(oc.name)}的衣装搭配</span>
+          <span class="ws-outfit-title">${ocs.length >= 2 ? `已挂载 ${ocs.length} 位角色的衣装` : `${escapeHtml(oc.name)}的衣装搭配`}</span>
           <label class="ws-attach-toggle"><input type="checkbox" id="chk-ws-showcase-keep-ref" ${state.workshopKeepRefOutfit ? 'checked' : ''} /><span>反推时沿用参考图服装</span></label>
         </div>
-        ${outfitsHtml}`;
+        ${bodyHtml}`;
       outfitPanel.querySelectorAll('[data-ws-outfit]').forEach((btn) => {
         btn.addEventListener('click', () => {
+          const targetOcId = btn.dataset.wsOutfitOc || oc.id;
           state.workshopKeepRefOutfit = false;
-          state.workshopOutfitId = btn.dataset.wsOutfit || '';
+          state.workshopOutfitMap[targetOcId] = btn.dataset.wsOutfit || '';
           renderWorkshopSelectors();
           renderWorkshopMessages();
         });
@@ -1332,9 +1533,9 @@ function renderWorkshopSelectors() {
     }
   }
   if ($('ws-oc-showcase-summary')) {
-    $('ws-oc-showcase-summary').textContent = oc
-      ? `已选：${oc.name} · ${state.workshopKeepRefOutfit ? '沿用参考图服装' : (outfit?.name || '默认形象')}`
-      : '已选：不挂载角色（纯反推 / 自由创作）';
+    if (ocs.length === 0) $('ws-oc-showcase-summary').textContent = '已选：不挂载角色（纯反推 / 自由创作）';
+    else if (ocs.length === 1) $('ws-oc-showcase-summary').textContent = `已选：${oc.name} · ${state.workshopKeepRefOutfit ? '沿用参考图服装' : (outfit?.name || '默认形象')}`;
+    else $('ws-oc-showcase-summary').textContent = `已选 ${ocs.length} 位角色：${ocs.map((o, i) => `${i + 1}.${o.name}`).join(' / ')}`;
   }
 }
 
@@ -1346,11 +1547,12 @@ function extractPromptFromReply(text) {
 }
 
 function buildWorkshopAtelierHeroHtml() {
-  const oc = getWorkshopOc();
-  const outfit = getWorkshopOutfit(oc);
+  const ocs = getWorkshopOcs();
   const skill = state.promptSkills.find((s) => s.id === state.workshopSkillId);
   const skillLabel = skill ? skill.name : '自由对话';
-  if (oc) {
+  if (ocs.length === 1) {
+    const oc = ocs[0];
+    const outfit = getWorkshopOutfit(oc);
     const outfitLabel = state.workshopKeepRefOutfit ? '沿用参考图服装' : (outfit?.name || '默认形象');
     const portraitHtml = oc.portraitDataUrl
       ? `<img class="ws-atelier-portrait" src="${oc.portraitDataUrl}" alt="${escapeHtml(oc.name)}" />`
@@ -1361,11 +1563,38 @@ function buildWorkshopAtelierHeroHtml() {
         <div class="ws-atelier-info">
           <div class="ws-atelier-top">
             <div class="ws-atelier-name">${escapeHtml(oc.name)}</div>
-            <button type="button" class="ws-atelier-switch" id="btn-ws-hero-switch">切换角色</button>
+            <button type="button" class="ws-atelier-switch" id="btn-ws-hero-switch">切换/多选角色</button>
           </div>
           <div class="ws-atelier-desc">附带参考图点「反推并融合」，AI 会自然把构图与光影化用到 TA 身上。</div>
           <div class="ws-atelier-chips">
             <span class="ws-mini-chip oc">${escapeHtml(outfitLabel)}</span>
+            <span class="ws-mini-chip">${escapeHtml(skillLabel)}</span>
+          </div>
+        </div>
+      </div>`;
+  }
+  if (ocs.length >= 2) {
+    const portraitsHtml = `<div class="ws-atelier-portraits-stack">${ocs.slice(0, 3).map((item) => (
+      item.portraitDataUrl
+        ? `<img class="ws-atelier-portrait" src="${item.portraitDataUrl}" alt="${escapeHtml(item.name)}" />`
+        : `<div class="ws-atelier-portrait">${escapeHtml(item.name.slice(0, 1))}</div>`
+    )).join('')}</div>`;
+    const ocChips = ocs.map((item, idx) => {
+      const f = getWorkshopOutfit(item);
+      const label = state.workshopKeepRefOutfit ? `${idx + 1}.${item.name}` : `${idx + 1}.${item.name} · ${f?.name || '默认'}`;
+      return `<span class="ws-mini-chip oc">${escapeHtml(label)}</span>`;
+    }).join('');
+    return `
+      <div class="ws-atelier-hero">
+        ${portraitsHtml}
+        <div class="ws-atelier-info">
+          <div class="ws-atelier-top">
+            <div class="ws-atelier-name">${escapeHtml(ocs.map((o) => o.name).join(' × '))}</div>
+            <button type="button" class="ws-atelier-switch" id="btn-ws-hero-switch">调整角色</button>
+          </div>
+          <div class="ws-atelier-desc">已同时挂载 ${ocs.length} 位角色，双人参考图反推或互动写词时，AI 会分别还原各位特征。</div>
+          <div class="ws-atelier-chips">
+            ${ocChips}
             <span class="ws-mini-chip">${escapeHtml(skillLabel)}</span>
           </div>
         </div>
@@ -1396,8 +1625,7 @@ function applyWorkshopReplyToStudio(msg, autoGenerate = false) {
   }
   $('input-scene-tags').value = prompt;
   if (msg.fusedOc) {
-    state.selectedOcId = null;
-    state.selectedOutfitId = null;
+    clearStudioOCs();
     renderStudioOCs();
   }
   updatePromptPreview();
@@ -1612,22 +1840,21 @@ function buildWorkshopSystemPrompt({ isReverse = false } = {}) {
   const selectedSkill = state.promptSkills.find((s) => s.id === state.workshopSkillId);
   const defaultReverseSkill = state.promptSkills.find((s) => s.id === state.defaultVisionSkillId);
 
-  const oc = getWorkshopOc();
-  const outfit = getWorkshopOutfit(oc);
+  const ocs = getWorkshopOcs();
 
   if (selectedSkill && selectedSkill.content?.trim()) {
-    // 手动选定了技能时，严格只按当前技能执行，不再额外叠加隐藏反推词
     parts.push(selectedSkill.content.trim());
   } else if (isReverse) {
-    // 自由对话下触发反推：优先用用户标为「默认反推」的技能，未设置时用极简基础指令兜底
     if (defaultReverseSkill && defaultReverseSkill.content?.trim()) {
       parts.push(defaultReverseSkill.content.trim());
     } else {
-      parts.push(oc ? DEFAULT_WS_REVERSE_OC : DEFAULT_WS_REVERSE_PURE);
+      parts.push(ocs.length > 0 ? DEFAULT_WS_REVERSE_OC : DEFAULT_WS_REVERSE_PURE);
     }
   }
 
-  if (oc) {
+  if (ocs.length === 1) {
+    const oc = ocs[0];
+    const outfit = getWorkshopOutfit(oc);
     const ocLines = [
       `当前挂载的原创角色（OC）：${oc.name}`,
       oc.corePrompt ? `固定外貌特征词：${oc.corePrompt}` : '',
@@ -1638,6 +1865,22 @@ function buildWorkshopSystemPrompt({ isReverse = false } = {}) {
       ocLines.push(`当前选定衣装（${outfit.name}）：${outfit.prompt}`);
     }
     parts.push(ocLines.filter(Boolean).join('\n'));
+  } else if (ocs.length >= 2) {
+    const multiLines = [
+      `当前同时挂载了 ${ocs.length} 位原创角色（OC），请清晰区分每位角色的外貌与衣装，并在构图和互动描述中准确对应各自特征：`,
+    ];
+    ocs.forEach((oc, idx) => {
+      const outfit = getWorkshopOutfit(oc);
+      multiLines.push(`【角色 ${idx + 1}：${oc.name}】`);
+      if (oc.corePrompt) multiLines.push(`固定外貌特征词：${oc.corePrompt}`);
+      if (!state.workshopKeepRefOutfit && outfit?.prompt) {
+        multiLines.push(`当前选定衣装（${outfit.name}）：${outfit.prompt}`);
+      }
+    });
+    if (state.workshopKeepRefOutfit) {
+      multiLines.push('服装要求：反推参考图时请保留并沿用参考图里各位角色的服装穿搭，让他们的衣装自然贴合原图风格。');
+    }
+    parts.push(multiLines.filter(Boolean).join('\n'));
   }
 
   return parts.join('\n\n');
@@ -1698,8 +1941,10 @@ function syncCurrentWorkshopSession({ persist = true } = {}) {
       customTitle: false,
       createdAt: cleanMsgs[0]?.ts || now,
       updatedAt: now,
-      ocId: state.workshopOcId || '',
-      outfitId: state.workshopOutfitId || '',
+      ocIds: [...state.workshopOcIds],
+      outfitMap: { ...state.workshopOutfitMap },
+      ocId: state.workshopOcIds[0] || '',
+      outfitId: state.workshopOutfitMap?.[state.workshopOcIds[0]] || '',
       skillId: state.workshopSkillId || '',
       keepRefOutfit: Boolean(state.workshopKeepRefOutfit),
       messages: cleanMsgs,
@@ -1709,8 +1954,10 @@ function syncCurrentWorkshopSession({ persist = true } = {}) {
   } else {
     session.messages = cleanMsgs;
     session.updatedAt = now;
-    session.ocId = state.workshopOcId || '';
-    session.outfitId = state.workshopOutfitId || '';
+    session.ocIds = [...state.workshopOcIds];
+    session.outfitMap = { ...state.workshopOutfitMap };
+    session.ocId = state.workshopOcIds[0] || '';
+    session.outfitId = state.workshopOutfitMap?.[state.workshopOcIds[0]] || '';
     session.skillId = state.workshopSkillId || '';
     session.keepRefOutfit = Boolean(state.workshopKeepRefOutfit);
     if (!session.customTitle) {
@@ -1755,16 +2002,18 @@ function loadWorkshopSession(sessionId, { closeModal = true } = {}) {
   }
   state.activeWorkshopSessionId = target.id;
   state.workshopMessages = Array.isArray(target.messages) ? structuredClone(target.messages) : [];
-  if (target.ocId && state.ocs.some((o) => o.id === target.ocId)) {
-    state.workshopOcId = target.ocId;
-    const oc = state.ocs.find((o) => o.id === target.ocId);
-    state.workshopOutfitId = oc?.outfits?.some((f) => f.id === target.outfitId)
-      ? target.outfitId
+  const rawIds = Array.isArray(target.ocIds) && target.ocIds.length
+    ? target.ocIds
+    : (target.ocId ? [target.ocId] : []);
+  state.workshopOcIds = rawIds.filter((id) => state.ocs.some((o) => o.id === id));
+  state.workshopOutfitMap = {};
+  state.workshopOcIds.forEach((id) => {
+    const oc = state.ocs.find((o) => o.id === id);
+    const savedFit = target.outfitMap?.[id] ?? (id === target.ocId ? target.outfitId : '');
+    state.workshopOutfitMap[id] = oc?.outfits?.some((f) => f.id === savedFit)
+      ? savedFit
       : (oc?.outfits?.[0]?.id || '');
-  } else {
-    state.workshopOcId = '';
-    state.workshopOutfitId = '';
-  }
+  });
   state.workshopSkillId = target.skillId && state.promptSkills.some((s) => s.id === target.skillId) ? target.skillId : '';
   state.workshopKeepRefOutfit = Boolean(target.keepRefOutfit);
   if ($('chk-ws-keep-ref-outfit')) $('chk-ws-keep-ref-outfit').checked = state.workshopKeepRefOutfit;
@@ -1975,9 +2224,11 @@ async function sendWorkshopMessage(opts = {}) {
   const rawImg = state.workshopAttachImg || '';
   if (!rawText && !rawImg) return;
 
-  const oc = getWorkshopOc();
+  const ocs = getWorkshopOcs();
+  const oc = ocs[0] || null;
+  const ocNamesText = ocs.map((o) => `「${o.name}」`).join('与');
   const userText = rawText || (isReverse
-    ? (oc ? `请反推这张参考图，并自然融合到「${oc.name}」身上` : '请反推这张参考图的完整提示词')
+    ? (ocs.length > 0 ? `请反推这张参考图，并自然融合到${ocNamesText}身上` : '请反推这张参考图的完整提示词')
     : '请分析这张参考图');
 
   const storedImg = rawImg ? await compressImageDataUrl(rawImg, 960, 0.82) : '';
@@ -4775,8 +5026,9 @@ function swapCanvasSize() {
 async function handleGenerate() {
   if (state.isGenerating) return;
   syncCanvasSizeFromInputs({ persist: true });
-  const { positive, negative } = assemblePrompts();
-  if (!positive.trim()) {
+  const { positive, negative, charPrompts, previewText } = assemblePrompts();
+  const hasCharPrompts = Array.isArray(charPrompts) && charPrompts.some((c) => c.prompt);
+  if (!positive.trim() && !hasCharPrompts) {
     showToast('请先选择 OC 或填写画面场景描述');
     return;
   }
@@ -4791,8 +5043,10 @@ async function handleGenerate() {
     ? '正在连接 NovelAI 绘制中...'
     : '正在连接本地 ComfyUI...';
 
-  const oc = getSelectedOC();
+  const selectedOCs = getSelectedOCs();
+  const oc = selectedOCs[0] || null;
   const outfit = getSelectedOutfit(oc);
+  const portraitUrls = selectedOCs.map((o) => o.portraitDataUrl).filter(Boolean);
   const seedVal = $('input-seed').value.trim();
 
   try {
@@ -4807,7 +5061,9 @@ async function handleGenerate() {
         positivePrompt: positive,
         negativePrompt: negative,
         seed: seedVal,
-        ocPortraitDataUrl: oc?.portraitDataUrl || '',
+        ocPortraitDataUrl: portraitUrls[0] || '',
+        ocPortraitDataUrls: portraitUrls,
+        charPrompts,
       });
     } else {
       const customWf = state.workflows.find((w) => w.id === state.settings.comfy.workflowId);
@@ -4824,8 +5080,10 @@ async function handleGenerate() {
     const savedArt = await db.addGalleryItem({
       imageDataUrl: result.imageDataUrl,
       ocId: oc?.id || null,
-      ocName: oc?.name || '',
-      outfitName: outfit?.name || '',
+      ocIds: selectedOCs.map((o) => o.id),
+      ocName: selectedOCs.map((o) => o.name).join(' + '),
+      outfitName: selectedOCs.length <= 1 ? (outfit?.name || '') : selectedOCs.map((o) => getSelectedOutfit(o)?.name || '默认').join(' + '),
+      outfitMap: { ...state.selectedOutfitMap },
       engine: state.activeEngine,
       model: result.model,
       width: result.width,
@@ -4833,7 +5091,7 @@ async function handleGenerate() {
       steps: result.steps,
       cfg: result.cfg,
       seed: result.seed,
-      positivePrompt: result.positivePrompt,
+      positivePrompt: hasCharPrompts ? previewText : result.positivePrompt,
       negativePrompt: result.negativePrompt,
       scenePrompt: $('input-scene-tags').value.trim(),
     });
@@ -4889,6 +5147,24 @@ function bindEvents() {
   $('btn-settings').addEventListener('click', () => openSettingsModal(state.activeTab === 'sites' ? 'sites' : state.activeEngine === 'comfy' ? 'comfy' : 'vision'));
   $('btn-engine-pill').addEventListener('click', () => openSettingsModal(state.activeEngine));
   $('btn-site-settings').addEventListener('click', () => openSettingsModal('sites'));
+  $('btn-dev-about')?.addEventListener('click', () => {
+    closeMobileSidebar();
+    openSettingsModal('update');
+  });
+  $('btn-copy-dev-dc')?.addEventListener('click', async () => {
+    const dcUrl = 'https://discord.com/users/1280876851044155529';
+    try {
+      await navigator.clipboard.writeText(dcUrl);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = dcUrl;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    showToast('已复制 Titania 的 Discord 个人资料链接');
+  });
   document.querySelectorAll('.stab').forEach((btn) => {
     btn.addEventListener('click', () => switchSettingsTab(btn.dataset.stab));
   });
@@ -5032,8 +5308,8 @@ function bindEvents() {
   $('btn-ws-close-oc-showcase')?.addEventListener('click', closeWorkshopOcShowcase);
   $('btn-ws-confirm-oc')?.addEventListener('click', () => {
     closeWorkshopOcShowcase();
-    const oc = getWorkshopOc();
-    showToast(oc ? `已挂载角色：${oc.name}` : '已切换为不挂载角色');
+    const ocs = getWorkshopOcs();
+    showToast(ocs.length > 0 ? `已挂载角色：${ocs.map((o) => o.name).join(' + ')}` : '已切换为不挂载角色');
   });
   $('btn-ws-skill-trigger')?.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -5633,9 +5909,12 @@ function bindEvents() {
     });
 
     state.ocs = await db.listOCs();
-    state.selectedOcId = saved.id;
-    state.selectedOutfitId = saved.outfits?.[0]?.id || null;
+    if (!state.selectedOcIds.includes(saved.id) && (state.selectedOcIds.length === 0 || !state.editingOcId)) {
+      setStudioSingleOC(saved.id);
+    }
+    pruneStudioOCs();
     renderStudioOCs();
+    renderWorkshopSelectors();
     renderOCLibrary();
     updatePromptPreview();
     $('modal-oc').style.display = 'none';
@@ -5645,12 +5924,13 @@ function bindEvents() {
   $('btn-delete-oc').addEventListener('click', async () => {
     if (!state.editingOcId) return;
     await db.deleteOC(state.editingOcId);
-    if (state.selectedOcId === state.editingOcId) {
-      state.selectedOcId = null;
-      state.selectedOutfitId = null;
-    }
+    state.selectedOcIds = state.selectedOcIds.filter((id) => id !== state.editingOcId);
+    delete state.selectedOutfitMap[state.editingOcId];
+    state.workshopOcIds = state.workshopOcIds.filter((id) => id !== state.editingOcId);
+    delete state.workshopOutfitMap[state.editingOcId];
     state.ocs = await db.listOCs();
     renderStudioOCs();
+    renderWorkshopSelectors();
     renderOCLibrary();
     updatePromptPreview();
     $('modal-oc').style.display = 'none';
@@ -6112,8 +6392,19 @@ function bindEvents() {
     const art = state.gallery.find((a) => a.id === state.viewingArtId);
     if (!art) return;
     state.activeEngine = art.engine || 'nai';
-    if (art.ocId && state.ocs.some((o) => o.id === art.ocId)) {
-      state.selectedOcId = art.ocId;
+    const reuseIds = Array.isArray(art.ocIds) && art.ocIds.length
+      ? art.ocIds.filter((id) => state.ocs.some((o) => o.id === id))
+      : (art.ocId && state.ocs.some((o) => o.id === art.ocId) ? [art.ocId] : []);
+    if (reuseIds.length) {
+      state.selectedOcIds = reuseIds;
+      state.selectedOutfitMap = {};
+      reuseIds.forEach((id) => {
+        const o = state.ocs.find((x) => x.id === id);
+        const savedFit = art.outfitMap?.[id];
+        state.selectedOutfitMap[id] = savedFit && o?.outfits?.some((f) => f.id === savedFit)
+          ? savedFit
+          : (o?.outfits?.[0]?.id || null);
+      });
     }
     $('input-scene-tags').value = art.scenePrompt || '';
     $('input-seed').value = art.seed || '';
@@ -6621,25 +6912,35 @@ async function syncToEchoBridge({ silent = false } = {}) {
 function applyBridgeJobToStudio(job) {
   if (!job || !job.positivePrompt) return;
 
-  if (job.ocName) {
-    const targetName = String(job.ocName).trim().toLowerCase();
-    if (['无', 'none', '自由创作', 'free'].includes(targetName)) {
-      state.selectedOcId = null;
-      state.selectedOutfitId = null;
+  const rawBridgeNames = Array.isArray(job.ocNames) && job.ocNames.length
+    ? job.ocNames
+    : (job.ocName ? String(job.ocName).split(/[,，+、]/).map((s) => s.trim()).filter(Boolean) : []);
+  if (rawBridgeNames.length) {
+    if (rawBridgeNames.length === 1 && ['无', 'none', '自由创作', 'free'].includes(rawBridgeNames[0].toLowerCase())) {
+      clearStudioOCs();
       renderStudioOCs();
     } else {
-      const oc = state.ocs.find((o) => o.name.trim().toLowerCase() === targetName)
-        || state.ocs.find((o) => o.name.trim().toLowerCase().includes(targetName));
-      if (oc) {
-        state.selectedOcId = oc.id;
-        if (job.outfitName && Array.isArray(oc.outfits) && oc.outfits.length) {
-          const on = String(job.outfitName).trim().toLowerCase();
-          const matchedOutfit = oc.outfits.find((f) => f.name.trim().toLowerCase() === on)
-            || oc.outfits.find((f) => f.name.trim().toLowerCase().includes(on));
-          state.selectedOutfitId = matchedOutfit ? matchedOutfit.id : (oc.outfits[0]?.id || null);
-        } else {
-          state.selectedOutfitId = oc.outfits?.[0]?.id || null;
-        }
+      const matchedOcs = [];
+      rawBridgeNames.forEach((rawN) => {
+        const tn = String(rawN).trim().toLowerCase();
+        const oc = state.ocs.find((o) => o.name.trim().toLowerCase() === tn)
+          || state.ocs.find((o) => o.name.trim().toLowerCase().includes(tn));
+        if (oc && !matchedOcs.some((m) => m.id === oc.id)) matchedOcs.push(oc);
+      });
+      if (matchedOcs.length) {
+        state.selectedOcIds = matchedOcs.map((o) => o.id);
+        state.selectedOutfitMap = {};
+        matchedOcs.forEach((oc, idx) => {
+          const outfitHint = Array.isArray(job.outfitNames) ? job.outfitNames[idx] : (idx === 0 ? job.outfitName : '');
+          if (outfitHint && Array.isArray(oc.outfits) && oc.outfits.length) {
+            const on = String(outfitHint).trim().toLowerCase();
+            const matchedOutfit = oc.outfits.find((f) => f.name.trim().toLowerCase() === on)
+              || oc.outfits.find((f) => f.name.trim().toLowerCase().includes(on));
+            state.selectedOutfitMap[oc.id] = matchedOutfit ? matchedOutfit.id : (oc.outfits[0]?.id || null);
+          } else {
+            state.selectedOutfitMap[oc.id] = oc.outfits?.[0]?.id || null;
+          }
+        });
         renderStudioOCs();
       }
     }
@@ -7687,10 +7988,9 @@ async function importBackupData(rawObj, mode = 'merge') {
       if (oc && typeof oc === 'object') await db.saveOC(oc);
     }
     state.ocs = await db.listOCs();
-    if (state.selectedOcId && !state.ocs.some((o) => o.id === state.selectedOcId)) {
-      state.selectedOcId = state.ocs[0]?.id || null;
-      state.selectedOutfitId = state.ocs[0]?.outfits?.[0]?.id || null;
-    }
+    pruneStudioOCs();
+    if (state.selectedOcIds.length === 0 && state.ocs.length > 0) setStudioSingleOC(state.ocs[0].id);
+    pruneWorkshopOcs();
     restored.push(`OC ${payload.ocs.length} 个`);
   }
 
@@ -8039,8 +8339,12 @@ async function init() {
   if (initWsSession) {
     state.activeWorkshopSessionId = initWsSession.id;
     state.workshopMessages = Array.isArray(initWsSession.messages) ? structuredClone(initWsSession.messages) : [];
-    state.workshopOcId = initWsSession.ocId || '';
-    state.workshopOutfitId = initWsSession.outfitId || '';
+    state.workshopOcIds = Array.isArray(initWsSession.ocIds) && initWsSession.ocIds.length
+      ? [...initWsSession.ocIds]
+      : (initWsSession.ocId ? [initWsSession.ocId] : []);
+    state.workshopOutfitMap = initWsSession.outfitMap && typeof initWsSession.outfitMap === 'object'
+      ? { ...initWsSession.outfitMap }
+      : (initWsSession.ocId ? { [initWsSession.ocId]: initWsSession.outfitId || '' } : {});
     state.workshopSkillId = initWsSession.skillId || '';
     state.workshopKeepRefOutfit = Boolean(initWsSession.keepRefOutfit);
   }
@@ -8053,14 +8357,8 @@ async function init() {
     state.settings.comfy.workflowId = state.workflows[0]?.id || '';
   }
 
-  if (state.ocs.length > 0) {
-    state.selectedOcId = state.ocs[0].id;
-    state.selectedOutfitId = state.ocs[0].outfits?.[0]?.id || null;
-  }
-  if (state.workshopOcId && !state.ocs.some((o) => o.id === state.workshopOcId)) {
-    state.workshopOcId = '';
-    state.workshopOutfitId = '';
-  }
+  if (state.ocs.length > 0) setStudioSingleOC(state.ocs[0].id);
+  pruneWorkshopOcs();
   if (state.workshopSkillId && !state.promptSkills.some((s) => s.id === state.workshopSkillId)) {
     state.workshopSkillId = '';
   }

@@ -72,6 +72,12 @@
           </span>
           <span class="sb-label">设置</span>
         </button>
+        <button class="sb-action-btn sb-dev-btn" id="btn-dev-about" title="关于开发者 Titania" aria-label="关于开发者">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path>
+          </svg>
+          <span class="sb-label">by Titania</span>
+        </button>
       </div>
     </aside>
 
@@ -870,7 +876,7 @@
         <button class="stab" data-stab="sites">图站</button>
         <button class="stab" data-stab="discord">Discord</button>
         <button class="stab" data-stab="bridge">回声之桥</button>
-        <button class="stab" data-stab="update">更新</button>
+        <button class="stab" data-stab="update">关于与更新</button>
       </div>
       <div class="modal-body">
         <!-- 视觉反推设置 -->
@@ -983,6 +989,23 @@
 
         <!-- 应用自动更新配置 -->
         <div class="stab-panel" id="stab-update">
+          <div class="dev-about-card">
+            <div class="dev-about-head">
+              <div class="dev-about-avatar" aria-hidden="true">✦</div>
+              <div class="dev-about-info">
+                <div class="dev-about-name-row">
+                  <span class="dev-about-name">Titania</span>
+                  <span class="dev-about-badge">开发者</span>
+                </div>
+                <div class="dev-about-desc">回声绘境 Echo Canvas 独立开发与维护，欢迎来 Discord 交流或反馈建议。</div>
+              </div>
+            </div>
+            <div class="dev-about-actions">
+              <a class="btn btn-primary btn-sm dev-action-link" href="https://discord.com/users/1280876851044155529" target="_blank" rel="noopener noreferrer">Discord 个人资料</a>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-copy-dev-dc">复制 DC 链接</button>
+              <a class="btn btn-ghost btn-sm dev-action-link" href="https://github.com/Titania-elf/echo-canvas" target="_blank" rel="noopener noreferrer">GitHub</a>
+            </div>
+          </div>
           <div class="update-info-card">
             <div class="update-info-top">
               <div>

@@ -184,6 +184,8 @@ export async function generateWithNAI({
   negativePrompt,
   seed,
   ocPortraitDataUrl = '',
+  ocPortraitDataUrls = [],
+  charPrompts = [],
 }) {
   const rawBaseUrl = (naiConfig.baseUrl || '').trim();
   const endpoint = resolveNaiEndpoint(rawBaseUrl);
@@ -205,10 +207,10 @@ export async function generateWithNAI({
   const sampler = naiConfig.sampler || 'k_euler_ancestral';
   const finalSeed = seed && Number(seed) > 0 ? Number(seed) : Math.floor(Math.random() * 2147483647);
 
-  const qualitySuffix = naiConfig.qualityToggle
-    ? (isV4Plus ? ', very aesthetic, masterpiece, no text' : ', best quality, amazing quality, very aesthetic, absurdres')
+  const qualityTags = naiConfig.qualityToggle
+    ? (isV4Plus ? 'very aesthetic, masterpiece, no text' : 'best quality, amazing quality, very aesthetic, absurdres')
     : '';
-  const finalPos = `${positivePrompt.trim()}${qualitySuffix}`;
+  const finalPos = [String(positivePrompt || '').trim(), qualityTags].filter(Boolean).join(', ');
 
   const presetUc = UC_PRESETS[naiConfig.ucPreset || 'heavy'] || '';
   const finalNeg = [presetUc, (negativePrompt || '').trim()].filter(Boolean).join(', ');
@@ -229,11 +231,28 @@ export async function generateWithNAI({
     cfg_rescale: 0,
   };
 
+  const validCharPrompts = Array.isArray(charPrompts)
+    ? charPrompts
+        .map((c) => ({
+          prompt: String(c?.prompt || '').trim(),
+          uc: String(c?.uc || '').trim(),
+        }))
+        .filter((c) => c.prompt || c.uc)
+    : [];
+
   if (isV4Plus) {
+    const posCharCaptions = validCharPrompts.map((c) => ({
+      char_caption: c.prompt,
+      centers: [{ x: 0.5, y: 0.5 }],
+    }));
+    const negCharCaptions = validCharPrompts.map((c) => ({
+      char_caption: c.uc,
+      centers: [{ x: 0.5, y: 0.5 }],
+    }));
     parameters.v4_prompt = {
       caption: {
         base_caption: finalPos,
-        char_captions: [],
+        char_captions: posCharCaptions,
       },
       use_coords: false,
       use_order: true,
@@ -241,31 +260,30 @@ export async function generateWithNAI({
     parameters.v4_negative_prompt = {
       caption: {
         base_caption: finalNeg,
-        char_captions: [],
+        char_captions: negCharCaptions,
       },
     };
   }
 
-  // Optional OC portrait reference (V4.5 / V5 Character Reference / V3 Vibe Transfer)
-  if (naiConfig.useCharRef && ocPortraitDataUrl) {
-    const pureBase64 = ocPortraitDataUrl.includes(',')
-      ? ocPortraitDataUrl.split(',')[1]
-      : ocPortraitDataUrl;
+  // Optional OC portrait references (V4.5 / V5 Character Reference / V3 Vibe Transfer)
+  const rawPortraits = Array.isArray(ocPortraitDataUrls) && ocPortraitDataUrls.length
+    ? ocPortraitDataUrls.filter(Boolean)
+    : (ocPortraitDataUrl ? [ocPortraitDataUrl] : []);
+  if (naiConfig.useCharRef && rawPortraits.length > 0) {
+    const pureBase64List = rawPortraits.map((u) => (u.includes(',') ? u.split(',')[1] : u));
     const strength = Math.min(1, Math.max(0.1, Number(naiConfig.refStrength) || 0.6));
     if (supportsDirectorCharRef(model)) {
-      parameters.director_reference_images = [pureBase64];
-      parameters.director_reference_descriptions = [
-        {
-          caption: { base_caption: 'character&style', char_captions: [] },
-          legacy_uc: false,
-        },
-      ];
-      parameters.director_reference_information_extracted = [1];
-      parameters.director_reference_strength_values = [strength];
+      parameters.director_reference_images = pureBase64List;
+      parameters.director_reference_descriptions = pureBase64List.map(() => ({
+        caption: { base_caption: 'character&style', char_captions: [] },
+        legacy_uc: false,
+      }));
+      parameters.director_reference_information_extracted = pureBase64List.map(() => 1);
+      parameters.director_reference_strength_values = pureBase64List.map(() => strength);
     } else if (!isV4Plus) {
-      parameters.reference_image_multiple = [pureBase64];
-      parameters.reference_information_extracted_multiple = [1];
-      parameters.reference_strength_multiple = [strength];
+      parameters.reference_image_multiple = pureBase64List;
+      parameters.reference_information_extracted_multiple = pureBase64List.map(() => 1);
+      parameters.reference_strength_multiple = pureBase64List.map(() => strength);
     }
   }
 
