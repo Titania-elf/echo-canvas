@@ -449,8 +449,7 @@ function assemblePrompts() {
       positive: basePositive,
       negative: baseNegativeParts.join(', '),
       charPrompts,
-      previewText: previewLines.join('
-'),
+      previewText: previewLines.join('\n'),
       fullPositive,
     };
   }
