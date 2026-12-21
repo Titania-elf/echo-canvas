@@ -38,6 +38,8 @@ import {
   fetchRemoteImageAsDataUrl,
   resolvePixivImageUrl,
   normalizePinterestBoardInput,
+  resolvePinterestBoardInput,
+  extractPinterestShortUrl,
   fetchPinterestBoardPins,
   extractPinterestPinUrl,
   resolvePinterestPinImage,
@@ -753,7 +755,7 @@ function updateSiteTabUI() {
     input.placeholder = isDan
       ? '搜标签，如 scenery sunset'
       : isPin
-        ? '在已订阅画板中筛选，或直接粘贴画板链接添加'
+        ? '筛选已订阅画板，或直接粘贴画板链接 / pin.it 短链添加'
         : '搜关键词，或直接贴作品 PID / 链接';
   }
   const clearBtn = $('btn-site-clear');
@@ -855,14 +857,20 @@ async function loadSitePosts(reset = true) {
   let query = $('input-site-query').value.trim();
   const siteTitle = state.activeSite === 'danbooru' ? 'Danbooru' : state.activeSite === 'pinterest' ? 'Pinterest' : 'Pixiv';
 
-  if (state.activeSite === 'pinterest' && query && (query.includes('pinterest.') || query.includes('/'))) {
-    const parsedBoard = normalizePinterestBoardInput(query);
-    if (parsedBoard) {
-      await addPinterestBoard(query, '');
-      $('input-site-query').value = '';
-      query = '';
-      state.activePinterestBoardId = parsedBoard.id;
-      updateSiteTabUI();
+  if (state.activeSite === 'pinterest' && query && (query.includes('pinterest.') || query.includes('pin.it/') || query.includes('/'))) {
+    const isShort = Boolean(extractPinterestShortUrl(query));
+    const directBoard = normalizePinterestBoardInput(query);
+    if (directBoard || isShort) {
+      const addedBoard = await addPinterestBoard(query, '');
+      if (addedBoard) {
+        $('input-site-query').value = '';
+        query = '';
+        state.activePinterestBoardId = addedBoard.id;
+        updateSiteTabUI();
+      } else if (isShort) {
+        state.siteLoading = false;
+        return;
+      }
     }
   }
 
@@ -905,11 +913,17 @@ async function loadSitePosts(reset = true) {
         sitesConfig: state.settings.sites,
       });
     } else if (state.activeSite === 'pinterest') {
-      items = await fetchPinterestBoardPins({
+      const pinRes = await fetchPinterestBoardPins({
         boards: state.pinterestBoards,
         activeBoardId: state.activePinterestBoardId,
         query,
       });
+      items = pinRes.items || [];
+      const issueBoards = [...(pinRes.failedBoards || []), ...(pinRes.emptyBoards || [])];
+      state._pinBoardWarning = issueBoards.length
+        ? `未拉到图：${issueBoards.map((b) => b.label).join('、')}（可能为私密画板或链接失效）`
+        : '';
+      if (reset && state._pinBoardWarning) showToast(state._pinBoardWarning, 4200);
     } else {
       items = await fetchPixivArtworks({
         rankMode: state.pixivRankMode,
@@ -931,7 +945,8 @@ async function loadSitePosts(reset = true) {
     const bar = $('site-status-bar');
     bar.style.display = 'block';
     const filterParts = state.activeSite === 'pinterest' ? [] : getActiveFilterSummary();
-    bar.textContent = `${siteTitle} · ${state.siteItems.length} 幅作品${filterParts.length ? ` · ${filterParts.join(' / ')}` : ''}`;
+    const pinWarn = state.activeSite === 'pinterest' && state._pinBoardWarning ? ` · ${state._pinBoardWarning}` : '';
+    bar.textContent = `${siteTitle} · ${state.siteItems.length} 幅作品${filterParts.length ? ` · ${filterParts.join(' / ')}` : ''}${pinWarn}`;
     $('btn-site-more').style.display = state.activeSite !== 'pinterest' && items.length >= 8 ? 'block' : 'none';
     $('btn-site-more').textContent = '加载下一页';
   } catch (err) {
@@ -6567,11 +6582,14 @@ function openPinterestBoardsModal() {
 }
 
 async function addPinterestBoard(rawInput, customName = '') {
-  const parsed = normalizePinterestBoardInput(rawInput, customName);
-  if (!parsed) {
-    showToast('请输入有效的 Pinterest 公开画板链接或 用户名/画板名', 3200);
-    return false;
+  const isShort = Boolean(extractPinterestShortUrl(rawInput));
+  if (isShort) showToast('正在展开 pin.it 短链...', 2600);
+  const res = await resolvePinterestBoardInput(rawInput, customName);
+  if (!res?.ok || !res.board) {
+    showToast(res?.error || '请输入有效的 Pinterest 公开画板链接、pin.it 短链或 用户名/画板名', 3800);
+    return null;
   }
+  const parsed = res.board;
   const exists = state.pinterestBoards.find((b) => b.id === parsed.id);
   if (exists) {
     if (customName.trim()) exists.label = customName.trim();
@@ -6582,7 +6600,7 @@ async function addPinterestBoard(rawInput, customName = '') {
   renderPinterestBoardsModal();
   updateSiteTabUI();
   showToast(`已添加画板「${parsed.label}」`);
-  return true;
+  return parsed;
 }
 
 function applyPromptToStudio(promptText, { autoGenerate = false, toastMsg = '' } = {}) {
@@ -6791,13 +6809,19 @@ function scheduleClipboardCheck() {
 function bindQuickShareAndPinterestEvents() {
   $('btn-pin-boards')?.addEventListener('click', () => openPinterestBoardsModal());
   $('btn-add-pin-board')?.addEventListener('click', async () => {
+    const btn = $('btn-add-pin-board');
     const urlInput = $('input-pin-board-url');
     const nameInput = $('input-pin-board-name');
-    const ok = await addPinterestBoard(urlInput?.value || '', nameInput?.value || '');
-    if (ok) {
-      if (urlInput) urlInput.value = '';
-      if (nameInput) nameInput.value = '';
-      if (state.activeSite === 'pinterest') loadSitePosts(true);
+    if (btn) { btn.disabled = true; btn.textContent = '解析中...'; }
+    try {
+      const added = await addPinterestBoard(urlInput?.value || '', nameInput?.value || '');
+      if (added) {
+        if (urlInput) urlInput.value = '';
+        if (nameInput) nameInput.value = '';
+        if (state.activeSite === 'pinterest') loadSitePosts(true);
+      }
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '添加'; }
     }
   });
 

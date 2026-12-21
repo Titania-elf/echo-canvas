@@ -1,4 +1,4 @@
-import { smartHttpJson, smartHttpBinary, smartHttpText, bytesToDataUrl, isNativeAndroid } from './native-bridge.js';
+import { smartHttpJson, smartHttpBinary, smartHttpText, smartHttpPage, bytesToDataUrl, isNativeAndroid } from './native-bridge.js';
 
 const PIXIV_HEADERS = {
   Referer: 'https://www.pixiv.net/',
@@ -283,6 +283,28 @@ const PINTEREST_HEADERS = {
   'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
 };
 
+export function extractPinterestShortUrl(text) {
+  const m = String(text || '').match(/https?:\/\/(?:www\.)?pin\.it\/[^\s]+/i);
+  return m ? m[0].replace(/[),.;!?]+$/, '') : '';
+}
+
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&').replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();
+}
+
+function extractBoardTitleFromHtml(html) {
+  const ogTitle = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)
+    || html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i)
+    || html.match(/<title[^>]*>([^<]+)<\/title>/i);
+  if (!ogTitle || !ogTitle[1]) return '';
+  let title = decodeHtmlEntities(ogTitle[1]);
+  title = title.replace(/\s*[|·\-–—]\s*Pinterest.*$/i, '').replace(/\s+on\s+Pinterest$/i, '').trim();
+  if (!title || /^pinterest$/i.test(title)) return '';
+  return title.slice(0, 40);
+}
+
 export function normalizePinterestBoardInput(raw, customName = '') {
   const s = String(raw || '').trim();
   if (!s) return null;
@@ -291,10 +313,12 @@ export function normalizePinterestBoardInput(raw, customName = '') {
   let board = '';
   const urlMatch = s.match(/https?:\/\/(?:[a-z0-9-]+\.)?pinterest\.[a-z.]+\/([^/?#\s]+)(?:\/([^/?#\s]+))?/i);
   if (urlMatch) {
-    user = decodeURIComponent(urlMatch[1] || '').replace(/^@/, '');
-    board = decodeURIComponent(urlMatch[2] || '').replace(/\.rss$/i, '');
-    if (['pin', 'search', 'ideas', 'today', 'explore', '_'].includes(user.toLowerCase())) return null;
-    if (board && ['_saved', '_created', 'pins', 'boards', 'feed'].includes(board.toLowerCase())) board = '';
+    try { user = decodeURIComponent(urlMatch[1] || ''); } catch { user = urlMatch[1] || ''; }
+    try { board = decodeURIComponent(urlMatch[2] || ''); } catch { board = urlMatch[2] || ''; }
+    user = user.replace(/^@/, '');
+    board = board.replace(/\.rss$/i, '');
+    if (['pin', 'search', 'ideas', 'today', 'explore', '_', 'business', 'settings'].includes(user.toLowerCase())) return null;
+    if (board && ['_saved', '_created', 'pins', 'boards', 'feed', '_tools'].includes(board.toLowerCase())) board = '';
   } else {
     const cleaned = s.replace(/^@/, '').replace(/\.rss$/i, '').replace(/^\/+|\/+$/g, '');
     const parts = cleaned.split('/').filter(Boolean);
@@ -322,6 +346,46 @@ export function normalizePinterestBoardInput(raw, customName = '') {
     rssUrl,
     pageUrl,
   };
+}
+
+export async function resolvePinterestBoardInput(raw, customName = '') {
+  const direct = normalizePinterestBoardInput(raw, customName);
+  if (direct) return { ok: true, board: direct };
+
+  const shortUrl = extractPinterestShortUrl(raw);
+  if (!shortUrl) {
+    return { ok: false, error: '请输入有效的 Pinterest 公开画板链接、pin.it 短链或 用户名/画板名' };
+  }
+  if (!isNativeAndroid()) {
+    return { ok: false, error: 'pin.it 短链需在安卓 APP 内自动展开；网页预览请粘贴完整画板链接' };
+  }
+
+  try {
+    const page = await smartHttpPage({ url: shortUrl, headers: PINTEREST_HEADERS, timeoutMs: 20000 });
+    const html = String(page.text || '');
+    const candidates = [];
+    if (page.url) candidates.push(page.url);
+    const canon = html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i)
+      || html.match(/<link[^>]+href=["']([^"']+)["'][^>]+rel=["']canonical["']/i);
+    if (canon?.[1]) candidates.push(decodeHtmlEntities(canon[1]));
+    const ogUrl = html.match(/<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i)
+      || html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:url["']/i);
+    if (ogUrl?.[1]) candidates.push(decodeHtmlEntities(ogUrl[1]));
+
+    for (const c of candidates) {
+      if (/pinterest\.[a-z.]+\/pin\/\d+/i.test(c)) {
+        return { ok: false, isSinglePin: true, pinUrl: c, error: '这条短链指向单张图片而不是画板，请到画板页面点分享复制画板链接' };
+      }
+    }
+    const pageTitle = extractBoardTitleFromHtml(html);
+    for (const c of candidates) {
+      const parsed = normalizePinterestBoardInput(c, customName || pageTitle);
+      if (parsed) return { ok: true, board: parsed, resolvedUrl: c };
+    }
+    return { ok: false, error: '未能从该短链识别出公开画板，请确认画板已公开或粘贴完整链接' };
+  } catch (err) {
+    return { ok: false, error: `展开短链失败：${err?.message || '请检查网络后重试'}` };
+  }
 }
 
 function upgradePinterestImageUrl(url, size = '736x') {
@@ -373,7 +437,7 @@ function parsePinterestRssXml(xmlText, boardInfo) {
 
 export async function fetchPinterestBoardPins({ boards = [], activeBoardId = 'all', query = '' }) {
   const list = Array.isArray(boards) ? boards : [];
-  if (!list.length) return [];
+  if (!list.length) return { items: [], failedBoards: [], emptyBoards: [] };
 
   if (!isNativeAndroid()) {
     throw new Error('Pinterest 画板在普通网页预览中受浏览器跨域限制，在安卓「回声绘境」APP 内可直接原生加载瀑布流。');
@@ -386,33 +450,51 @@ export async function fetchPinterestBoardPins({ boards = [], activeBoardId = 'al
   const settled = await Promise.allSettled(
     targets.map(async (b) => {
       const xml = await smartHttpText({ url: b.rssUrl, headers: PINTEREST_HEADERS, timeoutMs: 20000 });
-      return parsePinterestRssXml(xml, b);
+      return { board: b, items: parsePinterestRssXml(xml, b) };
     })
   );
 
-  const seen = new Set();
-  const merged = [];
+  const buckets = [];
+  const failedBoards = [];
+  const emptyBoards = [];
   let succeeded = 0;
-  for (const r of settled) {
+
+  settled.forEach((r, idx) => {
+    const board = targets[idx];
     if (r.status === 'fulfilled') {
       succeeded += 1;
-      for (const item of r.value) {
-        if (!seen.has(item.id)) {
-          seen.add(item.id);
-          merged.push(item);
-        }
+      const arr = r.value.items || [];
+      if (arr.length) buckets.push(arr);
+      else emptyBoards.push(board);
+    } else {
+      failedBoards.push(board);
+    }
+  });
+
+  if (succeeded === 0) {
+    const names = failedBoards.map((b) => b.label).join('、');
+    throw new Error(`画板加载失败${names ? `（${names}）` : ''}，请检查网络连接以及该画板是否为公开状态`);
+  }
+
+  const seen = new Set();
+  const merged = [];
+  const maxLen = buckets.reduce((m, arr) => Math.max(m, arr.length), 0);
+  for (let i = 0; i < maxLen; i += 1) {
+    for (const bucket of buckets) {
+      const item = bucket[i];
+      if (item && !seen.has(item.id)) {
+        seen.add(item.id);
+        merged.push(item);
       }
     }
   }
-  if (succeeded === 0) {
-    throw new Error('画板加载失败，请检查网络连接以及该画板是否为公开状态');
-  }
 
   const q = String(query || '').trim().toLowerCase();
-  if (!q) return merged;
-  return merged.filter((it) =>
-    `${it.title} ${it.generalTags} ${it.boardLabel}`.toLowerCase().includes(q)
-  );
+  const filtered = !q
+    ? merged
+    : merged.filter((it) => `${it.title} ${it.generalTags} ${it.boardLabel}`.toLowerCase().includes(q));
+
+  return { items: filtered, failedBoards, emptyBoards };
 }
 
 export function extractPinterestPinUrl(text) {

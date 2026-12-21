@@ -606,6 +606,30 @@ export async function shareImageViaSystem({
 
 
 /**
+ * 发起页面请求并返回正文与跳转后的最终地址（用于展开 pin.it 短链等）
+ */
+export async function smartHttpPage({ url, method = 'GET', headers = {}, timeoutMs = 20000 }) {
+  const capHttp = getCapHttp();
+  if (capHttp) {
+    const res = await capHttp.request({
+      url, method, headers: { ...headers },
+      connectTimeout: timeoutMs, readTimeout: timeoutMs, responseType: 'text',
+    });
+    if (res.status < 200 || res.status >= 300) throw new Error(`请求失败 (${res.status})`);
+    const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data || '');
+    return { text, url: String(res.url || url), status: res.status };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { method, headers: { ...headers }, signal: controller.signal });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`请求失败 (${res.status})`);
+    return { text, url: String(res.url || url), status: res.status };
+  } finally { clearTimeout(timer); }
+}
+
+/**
  * 发起纯文本/XML/HTML 请求（用于 Pinterest 公开画板与单图链接解析）
  */
 export async function smartHttpText({ url, method = 'GET', headers = {}, timeoutMs = 20000 }) {
