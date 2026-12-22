@@ -1203,6 +1203,28 @@
     </div>
   </div>
 
+  <!-- 弹窗：ComfyUI 阶段成图确认 -->
+  <div class="modal-backdrop" id="modal-comfy-review" style="display:none;">
+    <div class="modal-sheet comfy-review-sheet no-bar">
+      <div class="modal-head">
+        <div class="comfy-review-title-wrap">
+          <h3>阶段成图确认</h3>
+          <span class="comfy-review-badge" id="comfy-review-badge">等待确认</span>
+        </div>
+        <span class="comfy-review-timer" id="comfy-review-timer" style="display:none;"></span>
+      </div>
+      <div class="modal-body comfy-review-body">
+        <div class="comfy-review-instructions" id="comfy-review-instructions" style="display:none;"></div>
+        <div class="comfy-review-stage" id="comfy-review-stage"></div>
+        <div class="comfy-review-hint" id="comfy-review-hint"></div>
+      </div>
+      <div class="modal-foot comfy-review-foot">
+        <button class="btn-danger-ghost" id="btn-comfy-review-cancel" type="button">仅中止</button>
+        <button class="btn-soft" id="btn-comfy-review-reroll" type="button">中止并重抽</button>
+        <button class="btn-primary" id="btn-comfy-review-confirm" type="button">满意，继续</button>
+      </div>
+    </div>
+  </div>
   <!-- 弹窗：一键分享到 Discord -->
   <div class="modal-backdrop" id="modal-discord-share" style="display:none;">
     <div class="modal-sheet dc-share-sheet no-bar">

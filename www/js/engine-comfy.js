@@ -1384,7 +1384,107 @@ function injectCustomWorkflow(jsonText, params) {
   return workflow;
 }
 
-export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = '', positivePrompt, negativePrompt, seed, onProgress = () => {} }) {
+function buildComfyWsUrl(host, clientId) {
+  const wsHost = host.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+  return `${wsHost}/ws?clientId=${encodeURIComponent(clientId)}`;
+}
+
+function openComfyReviewSocket(host, clientId, onReviewEvent) {
+  if (typeof WebSocket !== 'function' || !onReviewEvent) {
+    return Promise.resolve({ close: () => {} });
+  }
+  return new Promise((resolve) => {
+    let ws = null;
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve({ close: () => { try { ws?.close(); } catch {} } });
+    };
+    const timer = setTimeout(finish, 400);
+    try {
+      ws = new WebSocket(buildComfyWsUrl(host, clientId));
+      ws.addEventListener('open', () => { clearTimeout(timer); finish(); });
+      ws.addEventListener('error', () => { clearTimeout(timer); finish(); });
+      ws.addEventListener('message', (ev) => {
+        if (typeof ev.data !== 'string') return;
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch { return; }
+        const { type, data } = msg || {};
+        if (type === 'aaalice-image-picker-open' && data?.session_id) {
+          onReviewEvent({
+            provider: 'aaalice',
+            key: `aaalice:${data.session_id}`,
+            sessionId: String(data.session_id),
+            nodeId: String(data.node_id || ''),
+            images: Array.isArray(data.images) ? data.images : [],
+            selectionMode: data.selection_mode === 'single' ? 'single' : 'multiple',
+            instructions: String(data.instructions || ''),
+            deadlineEpochMs: Number(data.deadline_epoch_ms) || 0,
+            selected: Array.isArray(data.selected) ? data.selected : [],
+          });
+        } else if (type === 'easyuse-image-choose' && data?.id !== undefined) {
+          const urls = Array.isArray(data.urls) ? data.urls : [];
+          onReviewEvent({
+            provider: 'easyuse',
+            key: `easyuse:${data.id}:${Date.now()}`,
+            sessionId: '',
+            nodeId: String(data.id),
+            images: urls,
+            selectionMode: 'multiple',
+            instructions: '',
+            deadlineEpochMs: 0,
+            selected: urls.length === 1 ? [0] : [],
+          });
+        }
+      });
+    } catch { clearTimeout(timer); finish(); }
+  });
+}
+
+async function fetchComfyReviewImages(host, imageRefs) {
+  const list = Array.isArray(imageRefs) ? imageRefs : [];
+  const results = [];
+  for (let i = 0; i < list.length; i++) {
+    const ref = list[i] || {};
+    const filename = ref.filename || '';
+    if (!filename) continue;
+    const query = new URLSearchParams({ filename, subfolder: ref.subfolder || '', type: ref.type || 'temp' }).toString();
+    try {
+      const bytes = await smartHttpBinary({ url: `${host}/view?${query}`, method: 'GET', timeoutMs: 30000 });
+      const lower = filename.toLowerCase();
+      const mime = lower.endsWith('.jpg') || lower.endsWith('.jpeg') ? 'image/jpeg' : lower.endsWith('.webp') ? 'image/webp' : 'image/png';
+      results.push({ index: i, ...ref, dataUrl: bytesToDataUrl(bytes, mime) });
+    } catch {
+      results.push({ index: i, ...ref, dataUrl: `${host}/view?${query}` });
+    }
+  }
+  return results;
+}
+
+async function submitComfyReviewDecision(host, clientId, review, decision) {
+  const isConfirm = decision?.action === 'confirm';
+  const selected = Array.isArray(decision?.selected) ? decision.selected : [];
+  if (review.provider === 'aaalice') {
+    await smartHttpJson({
+      url: `${host}/aaalice/image-picker/respond`,
+      method: 'POST',
+      body: { session_id: review.sessionId, client_id: clientId, action: isConfirm ? 'confirm' : 'cancel', selected: isConfirm ? selected : [] },
+      timeoutMs: 15000,
+    }).catch(() => {});
+  } else if (review.provider === 'easyuse') {
+    await smartHttpJson({
+      url: `${host}/easyuse/image_chooser_message`,
+      method: 'POST',
+      body: { node_id: review.nodeId, action: isConfirm ? 'select' : 'cancel', selected: isConfirm ? selected : [] },
+      timeoutMs: 15000,
+    }).catch(() => {});
+  }
+  if (!isConfirm) {
+    await smartHttpJson({ url: `${host}/interrupt`, method: 'POST', body: {}, timeoutMs: 8000 }).catch(() => {});
+  }
+}
+export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = '', positivePrompt, negativePrompt, seed, onProgress = () => {}, onReviewPrompt = null }) {
   const host = normalizeHost(comfyConfig.serverUrl);
   if (!host) throw new Error('请先在右上角「设置」中填写本地 ComfyUI 地址');
   const width = Math.min(4096, Math.max(64, Math.round(Number(comfyConfig.width) || 832)));
@@ -1416,35 +1516,101 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
     preserveWorkflowParams: Boolean(comfyConfig.preserveWorkflowParams),
     stageOverrides: (wfId && allOverrides[wfId]) ? allOverrides[wfId] : {},
   });
-  onProgress('已提交生图任务至本地 ComfyUI...');
-  const queueRes = await smartHttpJson({ url: `${host}/prompt`, method: 'POST', body: { prompt: promptGraph, client_id: `huisheng_${Date.now()}` }, timeoutMs: 30000 });
-  const promptId = queueRes?.prompt_id;
-  if (!promptId) throw new Error('ComfyUI 未返回任务编号，请检查工作流或模型名称');
-  let outputImageInfo = null;
-  for (let attempt = 1; attempt <= 150; attempt++) {
-    await new Promise((r) => setTimeout(r, 1500));
-    onProgress(`本地 ComfyUI 渲染中（${Math.round(attempt * 1.5)}s）...`);
-    const hist = await smartHttpJson({ url: `${host}/history/${promptId}`, method: 'GET', timeoutMs: 15000 });
-    const record = hist?.[promptId];
-    if (record?.status?.status_str === 'error') throw new Error('ComfyUI 执行出错，请查看电脑端控制台日志');
-    if (record?.outputs) {
-      const picked = pickFinalComfyOutputImage(promptGraph, record.outputs);
-      if (picked) {
-        outputImageInfo = picked;
-        break;
+  const clientId = `huisheng_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const pendingReviews = [];
+  const handledReviewKeys = new Set();
+  const enqueueReview = (rev) => {
+    if (!rev?.key || handledReviewKeys.has(rev.key)) return;
+    if (pendingReviews.some((r) => r.key === rev.key)) return;
+    pendingReviews.push(rev);
+  };
+  const reviewSocket = typeof onReviewPrompt === 'function'
+    ? await openComfyReviewSocket(host, clientId, enqueueReview)
+    : { close: () => {} };
+  let pausedMs = 0;
+  let aaalicePollEnabled = typeof onReviewPrompt === 'function';
+
+  try {
+    onProgress('已提交生图任务至本地 ComfyUI...');
+    const queueRes = await smartHttpJson({ url: `${host}/prompt`, method: 'POST', body: { prompt: promptGraph, client_id: clientId }, timeoutMs: 30000 });
+    const promptId = queueRes?.prompt_id;
+    if (!promptId) throw new Error('ComfyUI 未返回任务编号，请检查工作流或模型名称');
+    let outputImageInfo = null;
+    let activeAttempts = 0;
+
+    while (activeAttempts < 180) {
+      await new Promise((r) => setTimeout(r, 1200));
+
+      if (aaalicePollEnabled && !pendingReviews.length) {
+        try {
+          const sessRes = await smartHttpJson({ url: `${host}/aaalice/image-picker/sessions?client_id=${encodeURIComponent(clientId)}`, method: 'GET', timeoutMs: 6000 });
+          for (const s of (Array.isArray(sessRes?.sessions) ? sessRes.sessions : [])) {
+            if (!s?.session_id) continue;
+            enqueueReview({
+              provider: 'aaalice',
+              key: `aaalice:${s.session_id}`,
+              sessionId: String(s.session_id),
+              nodeId: String(s.node_id || ''),
+              images: Array.isArray(s.images) ? s.images : [],
+              selectionMode: s.selection_mode === 'single' ? 'single' : 'multiple',
+              instructions: String(s.instructions || ''),
+              deadlineEpochMs: Number(s.deadline_epoch_ms) || 0,
+              selected: Array.isArray(s.selected) ? s.selected : [],
+            });
+          }
+        } catch (pollErr) {
+          const msg = String(pollErr?.message || '');
+          if (msg.includes('404') || msg.includes('Not Found')) aaalicePollEnabled = false;
+        }
+      }
+
+      if (pendingReviews.length && typeof onReviewPrompt === 'function') {
+        const review = pendingReviews.shift();
+        handledReviewKeys.add(review.key);
+        onProgress('阶段出图完成，等待你确认是否继续...');
+        const loadedImages = await fetchComfyReviewImages(host, review.images);
+        const pauseStart = performance.now();
+        const decision = await onReviewPrompt({ ...review, images: loadedImages });
+        pausedMs += Math.max(0, performance.now() - pauseStart);
+        await submitComfyReviewDecision(host, clientId, review, decision);
+        if (decision?.action !== 'confirm') {
+          const cancelErr = new Error(decision?.action === 'reroll' ? '已中止并准备重抽' : '已中止本次生图');
+          cancelErr.isReviewCancel = true;
+          cancelErr.reroll = decision?.action === 'reroll';
+          throw cancelErr;
+        }
+        onProgress('已确认，继续执行后续工作流...');
+        continue;
+      }
+
+      activeAttempts += 1;
+      onProgress(`本地 ComfyUI 渲染中（${Math.round(activeAttempts * 1.2)}s）...`);
+      const hist = await smartHttpJson({ url: `${host}/history/${promptId}`, method: 'GET', timeoutMs: 15000 });
+      const record = hist?.[promptId];
+      if (record?.status?.status_str === 'error') throw new Error('ComfyUI 执行出错，请查看电脑端控制台日志');
+      if (record?.outputs) {
+        const picked = pickFinalComfyOutputImage(promptGraph, record.outputs);
+        if (picked) {
+          outputImageInfo = picked;
+          break;
+        }
       }
     }
+
+    if (!outputImageInfo) throw new Error('等待 ComfyUI 出图超时，请确认电脑端是否正在排队');
+    onProgress('正在拉取成图...');
+    const query = new URLSearchParams({ filename: outputImageInfo.filename, subfolder: outputImageInfo.subfolder || '', type: outputImageInfo.type || 'output' }).toString();
+    const imgBytes = await smartHttpBinary({ url: `${host}/view?${query}`, method: 'GET', timeoutMs: 60000 });
+    return {
+      imageDataUrl: bytesToDataUrl(imgBytes, 'image/png'),
+      seed: finalSeed,
+      model: comfyConfig.checkpoint || 'ComfyUI 工作流',
+      loraSummary: selectedLoras.filter((l) => l && l.enabled !== false).map((l) => `${l.name || l.fileName}:${l.strength}`).join(', '),
+      width, height, steps, cfg,
+      pausedMs: Math.round(pausedMs),
+      positivePrompt: positivePrompt.trim(), negative: (negativePrompt || '').trim(),
+    };
+  } finally {
+    reviewSocket.close();
   }
-  if (!outputImageInfo) throw new Error('等待 ComfyUI 出图超时，请确认电脑端是否正在排队');
-  onProgress('正在拉取成图...');
-  const query = new URLSearchParams({ filename: outputImageInfo.filename, subfolder: outputImageInfo.subfolder || '', type: outputImageInfo.type || 'output' }).toString();
-  const imgBytes = await smartHttpBinary({ url: `${host}/view?${query}`, method: 'GET', timeoutMs: 60000 });
-  return {
-    imageDataUrl: bytesToDataUrl(imgBytes, 'image/png'),
-    seed: finalSeed,
-    model: comfyConfig.checkpoint || 'ComfyUI 工作流',
-    loraSummary: selectedLoras.filter((l) => l && l.enabled !== false).map((l) => `${l.name || l.fileName}:${l.strength}`).join(', '),
-    width, height, steps, cfg,
-    positivePrompt: positivePrompt.trim(), negativePrompt: (negativePrompt || '').trim(),
-  };
 }

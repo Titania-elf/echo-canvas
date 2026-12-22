@@ -5480,6 +5480,146 @@ function swapCanvasSize() {
   setCanvasSize(curH, curW, { persist: true, syncInputs: true });
 }
 
+function openComfyReviewModal(review) {
+  return new Promise((resolve) => {
+    const modal = $('modal-comfy-review');
+    const badgeEl = $('comfy-review-badge');
+    const timerEl = $('comfy-review-timer');
+    const instEl = $('comfy-review-instructions');
+    const stageEl = $('comfy-review-stage');
+    const hintEl = $('comfy-review-hint');
+    const cancelBtn = $('btn-comfy-review-cancel');
+    const rerollBtn = $('btn-comfy-review-reroll');
+    const confirmBtn = $('btn-comfy-review-confirm');
+
+    if (!modal || !stageEl || !confirmBtn) {
+      resolve({ action: 'confirm', selected: [0] });
+      return;
+    }
+
+    const images = Array.isArray(review?.images) ? review.images : [];
+    const isSingleMode = review?.selectionMode === 'single';
+    const selectedSet = new Set(
+      Array.isArray(review?.selected) && review.selected.length
+        ? review.selected.filter((i) => i >= 0 && i < images.length)
+        : (images.length === 1 ? [0] : [0])
+    );
+
+    if (badgeEl) {
+      badgeEl.textContent = review?.provider === 'easyuse' ? 'Easy-Use 选图' : 'Aaalice 选图';
+    }
+    if (instEl) {
+      if (review?.instructions) {
+        instEl.textContent = review.instructions;
+        instEl.style.display = 'block';
+      } else {
+        instEl.style.display = 'none';
+      }
+    }
+
+    const updateSelectionUi = () => {
+      const count = selectedSet.size;
+      confirmBtn.disabled = images.length > 0 && count === 0;
+      if (images.length <= 1) {
+        confirmBtn.textContent = '满意，继续';
+        if (hintEl) hintEl.textContent = '确认满意后将继续执行后续放大 / 精修节点';
+      } else {
+        confirmBtn.textContent = count > 0 ? `继续 (${count})` : '请先选图';
+        if (hintEl) hintEl.textContent = isSingleMode
+          ? `共 ${images.length} 张候选图，点击选择 1 张继续后续流程`
+          : `共 ${images.length} 张候选图，已选 ${count} 张（点击可多选或取消）`;
+      }
+      stageEl.querySelectorAll('.comfy-review-card').forEach((card) => {
+        const idx = Number(card.dataset.idx);
+        const on = selectedSet.has(idx);
+        card.classList.toggle('selected', on);
+        const chk = card.querySelector('.comfy-review-card-chk');
+        if (chk) chk.textContent = on ? '✓' : '';
+      });
+    };
+
+    if (images.length <= 1) {
+      const first = images[0];
+      stageEl.innerHTML = first
+        ? `<div class="comfy-review-single">
+            <img src="${first.dataUrl}" alt="阶段预览图" />
+            <span class="comfy-review-dim" style="display:none;"></span>
+          </div>`
+        : '<div class="empty-state">未收到预览图，可直接确认继续或中止</div>';
+      const imgEl = stageEl.querySelector('.comfy-review-single img');
+      const dimEl = stageEl.querySelector('.comfy-review-dim');
+      if (imgEl && dimEl) {
+        const showDim = () => {
+          if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+            dimEl.textContent = `${imgEl.naturalWidth}×${imgEl.naturalHeight}`;
+            dimEl.style.display = 'block';
+          }
+        };
+        if (imgEl.complete) showDim();
+        else imgEl.addEventListener('load', showDim, { once: true });
+      }
+    } else {
+      stageEl.innerHTML = `<div class="comfy-review-grid">${images.map((im, i) => `
+        <button type="button" class="comfy-review-card ${selectedSet.has(i) ? 'selected' : ''}" data-idx="${i}">
+          <img src="${im.dataUrl}" alt="候选图 ${i + 1}" />
+          <span class="comfy-review-card-idx">#${i + 1}</span>
+          <span class="comfy-review-card-chk">${selectedSet.has(i) ? '✓' : ''}</span>
+        </button>`).join('')}</div>`;
+      stageEl.querySelectorAll('.comfy-review-card').forEach((card) => {
+        card.addEventListener('click', () => {
+          const idx = Number(card.dataset.idx);
+          if (isSingleMode) {
+            selectedSet.clear();
+            selectedSet.add(idx);
+          } else if (selectedSet.has(idx)) {
+            selectedSet.delete(idx);
+          } else {
+            selectedSet.add(idx);
+          }
+          updateSelectionUi();
+        });
+      });
+    }
+
+    updateSelectionUi();
+
+    let countdownTimer = null;
+    if (timerEl) {
+      const deadline = Number(review?.deadlineEpochMs) || 0;
+      if (deadline > Date.now()) {
+        const tick = () => {
+          const remSec = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+          const m = Math.floor(remSec / 60);
+          const s = String(remSec % 60).padStart(2, '0');
+          timerEl.textContent = `剩余 ${m}:${s}`;
+        };
+        tick();
+        timerEl.style.display = 'inline-block';
+        countdownTimer = setInterval(tick, 1000);
+      } else {
+        timerEl.style.display = 'none';
+      }
+    }
+
+    let finished = false;
+    const cleanupAndResolve = (action) => {
+      if (finished) return;
+      finished = true;
+      if (countdownTimer) clearInterval(countdownTimer);
+      cancelBtn.onclick = null;
+      rerollBtn.onclick = null;
+      confirmBtn.onclick = null;
+      modal.style.display = 'none';
+      const sorted = Array.from(selectedSet).sort((a, b) => a - b);
+      resolve({ action, selected: sorted });
+    };
+
+    cancelBtn.onclick = () => cleanupAndResolve('cancel');
+    rerollBtn.onclick = () => cleanupAndResolve('reroll');
+    confirmBtn.onclick = () => cleanupAndResolve('confirm');
+    modal.style.display = 'flex';
+  });
+}
 async function handleGenerate() {
   if (state.isGenerating) return;
   syncCanvasSizeFromInputs({ persist: true });
@@ -5532,10 +5672,12 @@ async function handleGenerate() {
         negativePrompt: negative,
         seed: seedVal,
         onProgress: (msg) => { progress.textContent = msg; },
+        onReviewPrompt: (review) => openComfyReviewModal(review),
       });
     }
 
-    const durationMs = Math.max(1, Math.round(performance.now() - genStartedAt));
+    const pausedMs = Math.max(0, Number(result.pausedMs) || 0);
+    const durationMs = Math.max(1, Math.round(performance.now() - genStartedAt - pausedMs));
     const actualDims = await readImageDimensions(result.imageDataUrl);
     const requestedWidth = Number(result.width) || 0;
     const requestedHeight = Number(result.height) || 0;
@@ -5585,12 +5727,26 @@ async function handleGenerate() {
     if ($('btn-result-again')) $('btn-result-again').style.display = 'block';
     showToast('绘制完成，已自动收入本地画册');
   } catch (err) {
-    showToast(err.message || '绘制失败，请检查接口配置', 4200);
+    if (err?.isReviewCancel) {
+      if (err.reroll) {
+        if ($('input-seed')) $('input-seed').value = '';
+        showToast('已中止当前出图，正在重新抽卡...');
+        state._pendingReroll = true;
+      } else {
+        showToast('已中止本次生图');
+      }
+    } else {
+      showToast(err.message || '绘制失败，请检查接口配置', 4200);
+    }
   } finally {
     state.isGenerating = false;
     btn.disabled = false;
     $('btn-generate-text').textContent = '绘制';
     progress.style.display = 'none';
+    if (state._pendingReroll) {
+      state._pendingReroll = false;
+      setTimeout(() => { handleGenerate(); }, 150);
+    }
   }
 }
 
