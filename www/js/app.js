@@ -2713,7 +2713,65 @@ function openDiscordShareModal(artOrList) {
   $('modal-discord-share').style.display = 'flex';
 }
 /* ==================== 设置弹窗 ==================== */
-function openSettingsModal(defaultSubTab = 'vision') {
+const SETTINGS_PANEL_TITLES = {
+  vision: 'AI 接口',
+  nai: 'NovelAI',
+  comfy: 'ComfyUI',
+  sites: '图站来源',
+  discord: 'Discord 分享',
+  bridge: '回声之桥',
+  update: '关于与更新',
+};
+
+function setSettingsStatusChip(id, text, tone = '') {
+  const el = $(id);
+  if (!el) return;
+  el.className = 'settings-status-chip' + (tone ? ` ${tone}` : '');
+  el.innerHTML = `<span class="dot"></span><span>${escapeHtml(text)}</span>`;
+}
+
+function refreshSettingsOverviewStatus() {
+  const s = state.settings || {};
+  const hasVision = Boolean(s.vision?.baseUrl?.trim() && s.vision?.apiKey?.trim());
+  setSettingsStatusChip('settings-chip-vision', hasVision ? '已配置' : '未配置', hasVision ? 'ok' : '');
+
+  const hasNai = Boolean(s.nai?.apiKey?.trim() || (s.nai?.baseUrl?.trim() && s.nai.baseUrl.trim() !== DEFAULT_NAI_BASE_URL));
+  setSettingsStatusChip('settings-chip-nai', hasNai ? '已配置' : '未配置', hasNai ? 'ok' : '');
+
+  const comfyUrl = s.comfy?.serverUrl?.trim();
+  const comfySynced = Boolean(state.comfy?.connected || (state.comfy?.checkpoints?.length || 0) > 0 || (state.comfy?.unets?.length || 0) > 0);
+  setSettingsStatusChip('settings-chip-comfy', comfySynced ? '已连接' : comfyUrl ? '已填写' : '未连接', comfySynced ? 'ok' : comfyUrl ? 'accent' : '');
+
+  const bridgeUrl = state.echoBridge?.url?.trim();
+  const bridgeStatusText = $('bridge-status-text')?.textContent || '';
+  const bridgeOk = Boolean(bridgeUrl && (bridgeStatusText.includes('已连接') || bridgeStatusText.includes('同步')));
+  setSettingsStatusChip('settings-chip-bridge', bridgeOk ? '已连接' : bridgeUrl ? '已配置' : '未连接', bridgeOk ? 'ok' : bridgeUrl ? 'accent' : '');
+
+  const whCount = (s.discord?.webhooks || []).length;
+  setSettingsStatusChip('settings-chip-discord', whCount > 0 ? `${whCount} 个频道` : '未添加', whCount > 0 ? 'accent' : '');
+
+  const hasSites = Boolean(s.sites?.pixivCookie?.trim() || s.sites?.danbooruUser?.trim() || s.sites?.danbooruKey?.trim());
+  setSettingsStatusChip('settings-chip-sites', hasSites ? '已配置' : '免登可用', hasSites ? 'ok' : '');
+
+  const buildInfo = getLocalBuildInfo();
+  const ns = state.updater?.nativeState;
+  const res = state.updater?.latestResult;
+  const verText = `v${buildInfo.appVersion || ns?.appVersion || '1.2.0'}`;
+  const modeText = !ns?.isNative ? '网页预览' : ns?.isUsingOta ? '热更新生效中' : '内置版本';
+  const homeUpdateSub = $('settings-home-update-sub');
+  if (homeUpdateSub) homeUpdateSub.textContent = `${verText} · ${modeText}`;
+
+  const hasUpdate = Boolean(ns?.hasStagedBundle || ['apk_available', 'ota_ready', 'ota_available'].includes(res?.status));
+  if (hasUpdate) {
+    setSettingsStatusChip('settings-chip-update', '发现新版', 'update');
+  } else if (res?.status === 'up_to_date') {
+    setSettingsStatusChip('settings-chip-update', '已是最新', 'ok');
+  } else {
+    setSettingsStatusChip('settings-chip-update', verText, '');
+  }
+}
+
+function openSettingsModal(defaultSubTab = 'home') {
   renderDiscordWebhooksSettings();
   const s = state.settings;
   $('set-vision-url').value = s.vision.baseUrl || '';
@@ -2729,17 +2787,42 @@ function openSettingsModal(defaultSubTab = 'vision') {
   $('set-danbooru-user').value = s.sites.danbooruUser || '';
   $('set-danbooru-key').value = s.sites.danbooruKey || '';
 
+  if ($('input-bridge-url')) $('input-bridge-url').value = state.echoBridge?.url || '';
+  if ($('chk-bridge-autogen')) $('chk-bridge-autogen').checked = state.echoBridge?.autoGenerate !== false;
+
   if ($('chk-auto-update')) $('chk-auto-update').checked = s.updater?.autoCheck !== false;
   if ($('input-update-manifest-url')) $('input-update-manifest-url').value = s.updater?.customManifestUrl || '';
   renderUpdaterPanel();
+  refreshSettingsOverviewStatus();
 
   switchSettingsTab(defaultSubTab);
   $('modal-settings').style.display = 'flex';
 }
 
-function switchSettingsTab(name) {
-  document.querySelectorAll('.stab').forEach((b) => b.classList.toggle('active', b.dataset.stab === name));
-  document.querySelectorAll('.stab-panel').forEach((p) => p.classList.toggle('active', p.id === `stab-${name}`));
+function switchSettingsTab(name = 'home') {
+  const viewport = $('settings-viewport');
+  const titleEl = $('settings-modal-title');
+  const backBtn = $('btn-settings-back');
+  const footEl = $('settings-modal-foot');
+  const subView = $('settings-view-sub');
+
+  if (!name || name === 'home') {
+    if (viewport) viewport.classList.remove('in-sub');
+    if (titleEl) titleEl.textContent = '接口配置';
+    if (backBtn) backBtn.style.display = 'none';
+    if (footEl) footEl.style.display = 'none';
+    refreshSettingsOverviewStatus();
+    return;
+  }
+
+  document.querySelectorAll('#settings-view-sub > .stab-panel').forEach((p) => {
+    p.classList.toggle('active', p.id === `stab-${name}`);
+  });
+  if (titleEl) titleEl.textContent = SETTINGS_PANEL_TITLES[name] || '接口配置';
+  if (backBtn) backBtn.style.display = 'grid';
+  if (viewport) viewport.classList.add('in-sub');
+  if (subView) subView.scrollTop = 0;
+  if (footEl) footEl.style.display = name === 'update' ? 'none' : 'flex';
 }
 
 function renderVisionModelSelect(models = [], selectedModel = '') {
@@ -5158,29 +5241,78 @@ function bindEvents() {
     await db.setSetting('theme', state.theme);
   });
 
-  $('btn-settings').addEventListener('click', () => openSettingsModal(state.activeTab === 'sites' ? 'sites' : state.activeEngine === 'comfy' ? 'comfy' : 'vision'));
+  $('btn-settings').addEventListener('click', () => openSettingsModal('home'));
   $('btn-engine-pill').addEventListener('click', () => openSettingsModal(state.activeEngine));
   $('btn-site-settings').addEventListener('click', () => openSettingsModal('sites'));
   $('btn-dev-about')?.addEventListener('click', () => {
     closeMobileSidebar();
     openSettingsModal('update');
   });
-  $('btn-copy-dev-dc')?.addEventListener('click', async () => {
-    const dcUrl = 'https://discord.com/users/1280876851044155529';
-    try {
-      await navigator.clipboard.writeText(dcUrl);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = dcUrl;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    }
-    showToast('已复制 Titania 的 Discord 个人资料链接');
+  $('btn-settings-back')?.addEventListener('click', () => switchSettingsTab('home'));
+  document.querySelectorAll('[data-open-stab]').forEach((btn) => {
+    btn.addEventListener('click', () => switchSettingsTab(btn.dataset.openStab));
   });
-  document.querySelectorAll('.stab').forEach((btn) => {
-    btn.addEventListener('click', () => switchSettingsTab(btn.dataset.stab));
+
+  const EYE_OPEN_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>';
+  const EYE_OFF_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>';
+  document.querySelectorAll('[data-toggle-eye]').forEach((btn) => {
+    btn.innerHTML = EYE_OPEN_SVG;
+    btn.addEventListener('click', () => {
+      const inp = $(btn.dataset.toggleEye);
+      if (!inp) return;
+      const isPass = inp.type === 'password';
+      inp.type = isPass ? 'text' : 'password';
+      btn.innerHTML = isPass ? EYE_OFF_SVG : EYE_OPEN_SVG;
+    });
+  });
+
+  const devDcLink = $('link-dev-dc');
+  if (devDcLink) {
+    let dcPressTimer = null;
+    let dcLongPressed = false;
+    const copyDevDcUrl = async () => {
+      const dcUrl = devDcLink.href;
+      try {
+        await navigator.clipboard.writeText(dcUrl);
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = dcUrl;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      showToast('已复制 Titania 的 Discord 个人主页链接');
+    };
+    const startPress = () => {
+      dcLongPressed = false;
+      clearTimeout(dcPressTimer);
+      dcPressTimer = setTimeout(() => { dcLongPressed = true; copyDevDcUrl(); }, 480);
+    };
+    const cancelPress = () => clearTimeout(dcPressTimer);
+    devDcLink.addEventListener('pointerdown', startPress);
+    devDcLink.addEventListener('pointerup', cancelPress);
+    devDcLink.addEventListener('pointerleave', cancelPress);
+    devDcLink.addEventListener('pointercancel', cancelPress);
+    devDcLink.addEventListener('click', (e) => {
+      if (dcLongPressed) { e.preventDefault(); dcLongPressed = false; }
+    });
+  }
+
+  const persistUpdaterSettings = async () => {
+    state.settings.updater = {
+      autoCheck: Boolean($('chk-auto-update')?.checked ?? true),
+      customManifestUrl: ($('input-update-manifest-url')?.value || '').trim(),
+    };
+    await db.setSetting('updater', state.settings.updater);
+  };
+  $('chk-auto-update')?.addEventListener('change', async () => {
+    await persistUpdaterSettings();
+    showToast($('chk-auto-update').checked ? '已开启启动自动检查更新' : '已关闭启动自动检查更新');
+  });
+  $('input-update-manifest-url')?.addEventListener('change', async () => {
+    await persistUpdaterSettings();
+    showToast('已保存自定义更新清单地址');
   });
 
   document.querySelectorAll('[data-close]').forEach((btn) => {
@@ -6381,6 +6513,7 @@ function bindEvents() {
       if (state.echoBridge.url) syncToEchoBridge({ silent: true });
     }
     updateEngineUI();
+    refreshSettingsOverviewStatus();
     $('modal-settings').style.display = 'none';
     showToast('设置已保存到手机本地');
   });

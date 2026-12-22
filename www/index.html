@@ -862,23 +862,44 @@
     </div>
   </div>
 
-  <!-- 弹窗：接口与引擎设置（4 标签：视觉反推 / NovelAI / ComfyUI / 图站） -->
+  <!-- 弹窗：接口与引擎设置（两级画室中控台） -->
   <div class="modal-backdrop" id="modal-settings" style="display:none;">
-    <div class="modal-sheet no-bar">
-      <div class="modal-head">
-        <h3>接口配置</h3>
-        <button class="icon-btn sm" data-close="modal-settings">✕</button>
+    <div class="modal-sheet settings-sheet no-bar">
+      <div class="settings-handle-wrap" aria-hidden="true"><div class="settings-handle"></div></div>
+      <div class="modal-head settings-head">
+        <div class="settings-head-left">
+          <button type="button" class="icon-btn sm" id="btn-settings-back" style="display:none;" aria-label="返回接口总览"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"></path></svg></button>
+          <h3 id="settings-modal-title">接口配置</h3>
+        </div>
+        <button type="button" class="icon-btn sm" data-close="modal-settings" aria-label="关闭">✕</button>
       </div>
-      <div class="settings-tabs four-tabs">
-        <button class="stab active" data-stab="vision">AI 接口</button>
-        <button class="stab" data-stab="nai">NovelAI</button>
-        <button class="stab" data-stab="comfy">ComfyUI</button>
-        <button class="stab" data-stab="sites">图站</button>
-        <button class="stab" data-stab="discord">Discord</button>
-        <button class="stab" data-stab="bridge">回声之桥</button>
-        <button class="stab" data-stab="update">关于与更新</button>
-      </div>
-      <div class="modal-body">
+      <div class="settings-viewport" id="settings-viewport">
+        <div class="settings-view settings-view-home no-bar" id="settings-view-home">
+          <div class="settings-group">
+            <div class="settings-group-title">生图与视觉引擎</div>
+            <div class="settings-group-card">
+              <button type="button" class="settings-row" data-open-stab="vision"><div class="settings-row-main"><div class="settings-row-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path></svg></div><div class="settings-row-text"><div class="settings-row-label">AI 接口</div><div class="settings-row-sub">视觉反推与提示词工坊</div></div></div><div class="settings-row-right"><span class="settings-status-chip" id="settings-chip-vision"><span class="dot"></span><span>未配置</span></span><span class="settings-row-chevron" aria-hidden="true">›</span></div></button>
+              <button type="button" class="settings-row" data-open-stab="nai"><div class="settings-row-main"><div class="settings-row-icon rose"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z"></path><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"></path></svg></div><div class="settings-row-text"><div class="settings-row-label">NovelAI</div><div class="settings-row-sub">官方、反代或公益站密钥</div></div></div><div class="settings-row-right"><span class="settings-status-chip" id="settings-chip-nai"><span class="dot"></span><span>未配置</span></span><span class="settings-row-chevron" aria-hidden="true">›</span></div></button>
+              <button type="button" class="settings-row" data-open-stab="comfy"><div class="settings-row-main"><div class="settings-row-icon ok"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7" height="6" rx="1.5"></rect><rect x="14" y="14" width="7" height="6" rx="1.5"></rect><path d="M10 7h3a2 2 0 0 1 2 2v5"></path></svg></div><div class="settings-row-text"><div class="settings-row-label">ComfyUI</div><div class="settings-row-sub">本地局域网连接与模型同步</div></div></div><div class="settings-row-right"><span class="settings-status-chip" id="settings-chip-comfy"><span class="dot"></span><span>未连接</span></span><span class="settings-row-chevron" aria-hidden="true">›</span></div></button>
+            </div>
+          </div>
+          <div class="settings-group">
+            <div class="settings-group-title">联动与外部渠道</div>
+            <div class="settings-group-card">
+              <button type="button" class="settings-row" data-open-stab="bridge"><div class="settings-row-main"><div class="settings-row-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg></div><div class="settings-row-text"><div class="settings-row-label">回声之桥</div><div class="settings-row-sub">网页 AI 推送与电脑端联动</div></div></div><div class="settings-row-right"><span class="settings-status-chip" id="settings-chip-bridge"><span class="dot"></span><span>未连接</span></span><span class="settings-row-chevron" aria-hidden="true">›</span></div></button>
+              <button type="button" class="settings-row" data-open-stab="discord"><div class="settings-row-main"><div class="settings-row-icon dc"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg></div><div class="settings-row-text"><div class="settings-row-label">Discord 分享</div><div class="settings-row-sub">频道一键直发与多图投递</div></div></div><div class="settings-row-right"><span class="settings-status-chip" id="settings-chip-discord"><span class="dot"></span><span>未添加</span></span><span class="settings-row-chevron" aria-hidden="true">›</span></div></button>
+              <button type="button" class="settings-row" data-open-stab="sites"><div class="settings-row-main"><div class="settings-row-icon neutral"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><path d="M21 15l-5-5L5 21"></path></svg></div><div class="settings-row-text"><div class="settings-row-label">图站来源</div><div class="settings-row-sub">Pixiv 与 Danbooru 选填凭据</div></div></div><div class="settings-row-right"><span class="settings-status-chip" id="settings-chip-sites"><span class="dot"></span><span>免登可用</span></span><span class="settings-row-chevron" aria-hidden="true">›</span></div></button>
+            </div>
+          </div>
+          <div class="settings-group">
+            <div class="settings-group-title">应用</div>
+            <div class="settings-group-card">
+              <button type="button" class="settings-row" data-open-stab="update"><div class="settings-row-main"><div class="settings-row-icon rose"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg></div><div class="settings-row-text"><div class="settings-row-label">关于与更新</div><div class="settings-row-sub" id="settings-home-update-sub">v1.2.0 · 内置版本</div></div></div><div class="settings-row-right"><span class="settings-status-chip" id="settings-chip-update"><span class="dot"></span><span>当前版本</span></span><span class="settings-row-chevron" aria-hidden="true">›</span></div></button>
+            </div>
+          </div>
+          <div class="settings-home-note">配置均保存在本机，随时可点选任意一项修改</div>
+        </div>
+        <div class="settings-view settings-view-sub no-bar" id="settings-view-sub">
         <!-- 视觉反推设置 -->
         <div class="stab-panel active" id="stab-vision">
           <div class="field-group">
@@ -887,7 +908,7 @@
           </div>
           <div class="field-group">
             <label class="field-label">API Key</label>
-            <input type="password" id="set-vision-key" class="input" placeholder="sk-..." />
+            <div class="input-eye-wrap"><input type="password" id="set-vision-key" class="input with-eye" placeholder="sk-..." /><button type="button" class="input-eye-btn" data-toggle-eye="set-vision-key" aria-label="显示或隐藏密钥"></button></div>
           </div>
           <div class="field-group">
             <label class="field-label">视觉模型（自动获取）</label>
@@ -910,7 +931,7 @@
           </div>
           <div class="field-group">
             <label class="field-label">访问密钥（API Key / Token，免密站可留空）</label>
-            <input type="password" id="set-nai-key" class="input" placeholder="粘贴公益站密钥，或官方 pst-... Token" />
+            <div class="input-eye-wrap"><input type="password" id="set-nai-key" class="input with-eye" placeholder="粘贴公益站密钥，或官方 pst-... Token" /><button type="button" class="input-eye-btn" data-toggle-eye="set-nai-key" aria-label="显示或隐藏密钥"></button></div>
             <div class="hint-text">模型、画风配方、步数与采样器均在生图右侧参数栏随时调节。</div>
           </div>
         </div>
@@ -931,7 +952,7 @@
         <div class="stab-panel" id="stab-sites">
           <div class="field-group">
             <label class="field-label">Pixiv PHPSESSID（选填，不填也能逛榜单）</label>
-            <input type="password" id="set-pixiv-cookie" class="input" placeholder="填了可解锁更完整的 P站搜索结果" />
+            <div class="input-eye-wrap"><input type="password" id="set-pixiv-cookie" class="input with-eye" placeholder="填了可解锁更完整的 P站搜索结果" /><button type="button" class="input-eye-btn" data-toggle-eye="set-pixiv-cookie" aria-label="显示或隐藏凭据"></button></div>
           </div>
           <div class="field-group">
             <label class="field-label">Pixiv 网页预览图床反代域（选填）</label>
@@ -945,7 +966,7 @@
             </div>
             <div class="field-group">
               <label class="field-label">Danbooru API Key（选填）</label>
-              <input type="password" id="set-danbooru-key" class="input" placeholder="留空免登浏览" />
+              <div class="input-eye-wrap"><input type="password" id="set-danbooru-key" class="input with-eye" placeholder="留空免登浏览" /><button type="button" class="input-eye-btn" data-toggle-eye="set-danbooru-key" aria-label="显示或隐藏密钥"></button></div>
             </div>
           </div>
         </div>
@@ -987,34 +1008,38 @@
           <div class="hint-text" id="bridge-status-text" style="margin-top:10px;">未连接</div>
         </div>
 
-        <!-- 应用自动更新配置 -->
+        <!-- 关于与更新 -->
         <div class="stab-panel" id="stab-update">
-          <div class="dev-about-card">
-            <div class="dev-about-head">
-              <div class="dev-about-avatar" aria-hidden="true">✦</div>
-              <div class="dev-about-info">
-                <div class="dev-about-name-row">
-                  <span class="dev-about-name">Titania</span>
-                  <span class="dev-about-badge">开发者</span>
+          <div class="dev-brand-card">
+            <div class="dev-brand-left">
+              <img src="assets/logo.png" alt="回声绘境" class="dev-brand-logo" />
+              <div class="dev-brand-meta">
+                <div class="dev-brand-title-line">
+                  <span class="dev-brand-title">回声绘境</span>
+                  <span class="update-ver-pill" id="update-version-badge">v1.2.0</span>
                 </div>
-                <div class="dev-about-desc">回声绘境 Echo Canvas 独立开发与维护，欢迎来 Discord 交流或反馈建议。</div>
+                <div class="dev-brand-byline">by Titania · 独立开发维护</div>
               </div>
             </div>
-            <div class="dev-about-actions">
-              <a class="btn btn-primary btn-sm dev-action-link" href="https://discord.com/users/1280876851044155529" target="_blank" rel="noopener noreferrer">Discord 个人资料</a>
-              <button type="button" class="btn btn-ghost btn-sm" id="btn-copy-dev-dc">复制 DC 链接</button>
-              <a class="btn btn-ghost btn-sm dev-action-link" href="https://github.com/Titania-elf/echo-canvas" target="_blank" rel="noopener noreferrer">GitHub</a>
+            <div class="dev-social-icons">
+              <a class="dev-social-icon dc" id="link-dev-dc" href="https://discord.com/users/1280876851044155529" target="_blank" rel="noopener noreferrer" title="Discord（点击跳转 · 长按复制链接）" aria-label="Discord 个人主页">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
+              </a>
+              <a class="dev-social-icon gh" id="link-dev-gh" href="https://github.com/Titania-elf/echo-canvas" target="_blank" rel="noopener noreferrer" title="GitHub 项目仓库" aria-label="GitHub 项目仓库">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>
+              </a>
             </div>
           </div>
-          <div class="update-info-card">
+          <div class="dev-social-tip">点右侧图标直达主页 · 长按 Discord 图标可复制链接</div>
+
+          <div class="update-info-card settings-update-card">
             <div class="update-info-top">
               <div>
-                <div class="update-app-title">回声绘境 <span class="update-ver-pill" id="update-version-badge">v1.2.0</span></div>
+                <div class="update-status-msg" id="update-status-text">尚未检查更新</div>
                 <div class="update-meta-line" id="update-meta-line">资源包：— · 原生底座：v2</div>
               </div>
               <span class="update-mode-pill" id="update-mode-badge">内置版本</span>
             </div>
-            <div class="update-status-msg" id="update-status-text">尚未检查更新</div>
             <div class="update-changelog-box" id="update-changelog-box" style="display:none;"></div>
             <div class="update-progress-wrap" id="update-progress-wrap" style="display:none;">
               <div class="update-progress-track">
@@ -1022,43 +1047,44 @@
               </div>
               <div class="update-progress-label" id="update-progress-label">准备下载…</div>
             </div>
-          </div>
-
-          <div class="update-action-stack">
-            <button type="button" class="btn-primary sm full" id="btn-check-update">立即检查更新</button>
-            <button type="button" class="btn-primary sm full" id="btn-apply-ota" style="display:none;">立即应用已下载的新版</button>
-            <button type="button" class="btn-primary sm full" id="btn-download-apk" style="display:none;">下载并安装新版 APK</button>
-            <button type="button" class="btn-soft sm full" id="btn-install-apk-again" style="display:none;">已授权，继续安装已下载的 APK</button>
-            <div class="row-inline" style="gap:8px;">
-              <button type="button" class="btn-soft sm" id="btn-open-release-page" style="flex:1;">前往 Releases 下载</button>
-              <button type="button" class="btn-soft sm" id="btn-reset-builtin" style="flex:1;display:none;">回退内置版本</button>
+            <div class="update-action-stack">
+              <button type="button" class="btn-primary sm full" id="btn-check-update">立即检查更新</button>
+              <button type="button" class="btn-primary sm full" id="btn-apply-ota" style="display:none;">立即应用已下载的新版</button>
+              <button type="button" class="btn-primary sm full" id="btn-download-apk" style="display:none;">下载并安装新版 APK</button>
+              <button type="button" class="btn-soft sm full" id="btn-install-apk-again" style="display:none;">已授权，继续安装已下载的 APK</button>
+              <div class="update-secondary-links">
+                <button type="button" class="update-link-muted" id="btn-open-release-page">前往 Releases 下载</button>
+                <button type="button" class="update-link-muted" id="btn-reset-builtin" style="display:none;">回退内置版本</button>
+              </div>
             </div>
           </div>
 
-          <label class="dc-toggle-row" style="margin-top:12px;">
-            <div>
-              <div class="dc-toggle-title">启动时自动检查并静默预下载</div>
-              <div class="hint-text" style="margin-top:2px;">前端功能更新会自动在后台下好并轻提示，原生底座升级则提醒安装新版 APK</div>
-            </div>
-            <input type="checkbox" id="chk-auto-update" class="dc-switch" checked />
-          </label>
+          <div class="settings-form-card" style="padding:12px 14px;">
+            <label class="dc-toggle-row" style="margin:0;">
+              <div>
+                <div class="dc-toggle-title">启动时自动检查并静默预下载</div>
+                <div class="hint-text" style="margin-top:2px;">前端功能更新会自动在后台下好并轻提示，原生底座升级则提醒安装新版 APK</div>
+              </div>
+              <input type="checkbox" id="chk-auto-update" class="dc-switch" checked />
+            </label>
+          </div>
 
-          <details class="update-adv-fold">
+          <details class="update-adv-fold settings-adv-fold">
             <summary>高级设置（自定义更新清单地址）</summary>
-            <div class="field-group" style="margin-top:8px;">
-              <label class="field-label">更新清单 URL（留空使用默认 GitHub Pages）</label>
+            <div class="field-group" style="margin-top:10px;">
+              <label class="field-label" for="input-update-manifest-url">更新清单 URL（留空使用默认 GitHub Pages）</label>
               <input type="url" id="input-update-manifest-url" class="input" placeholder="https://titania-elf.github.io/echo-canvas/ota/manifest.json" />
               <div class="hint-text">所有本地 OC 档案、画册与接口配置均完整保留，且热更新自带异常自动回滚保护。</div>
             </div>
           </details>
         </div>
+        </div>
       </div>
-      <div class="modal-foot">
-        <button class="btn-primary full" id="btn-save-settings">保存全部设置</button>
+      <div class="modal-foot settings-foot" id="settings-modal-foot" style="display:none;">
+        <button type="button" class="btn-primary full" id="btn-save-settings">保存设置</button>
       </div>
     </div>
   </div>
-
   <!-- 弹窗：图站筛选抽屉 -->
   <div class="modal-backdrop" id="modal-site-filter" style="display:none;">
     <div class="modal-sheet site-filter-sheet no-bar">
