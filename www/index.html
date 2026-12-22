@@ -239,15 +239,22 @@
             <div class="ins-section" id="ins-lora-section" style="display:none;">
               <div class="ins-row-head">
                 <span class="ins-label">LoRA 与配方</span>
-                <div class="comfy-lora-head-right">
-                  <span class="comfy-lora-count" id="studio-lora-count">0 个已启用</span>
-                  <button type="button" class="text-btn danger comfy-lora-clear-btn" id="btn-clear-comfy-loras" style="display:none;">清空</button>
-                </div>
+                <span class="comfy-lora-count zero" id="studio-lora-count">0 个</span>
               </div>
               <div class="comfy-stage-tabs comfy-lora-stage-tabs no-bar" id="studio-lora-stage-tabs" style="display:none;"></div>
               <div class="comfy-action-pair">
                 <button class="btn-soft sm full" id="btn-open-lora-picker">+ 挑 LoRA</button>
                 <button class="btn-primary sm full" id="btn-open-recipe-picker">拉取配方</button>
+              </div>
+              <div class="comfy-lora-batch-bar" id="studio-lora-batch-bar" style="display:none;">
+                <button type="button" class="comfy-lora-batch-toggle" id="btn-toggle-all-comfy-loras">
+                  <span class="lora-mini-check" id="studio-lora-mini-check" aria-hidden="true"></span>
+                  <span id="studio-lora-toggle-all-text">全部勾选</span>
+                </button>
+                <button type="button" class="comfy-lora-batch-clear" id="btn-clear-comfy-loras">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>
+                  <span>清空</span>
+                </button>
               </div>
               <div class="studio-lora-list" id="studio-lora-list">
                 <div class="hint-text">尚未添加 LoRA，可点上方挑选或从 LoRA Manager 导入配方</div>

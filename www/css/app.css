@@ -5667,3 +5667,85 @@ button {
   color: var(--muted);
   cursor: pointer;
 }
+/* ==================== LoRA 列表轻量批量管理条 ==================== */
+#ins-lora-section .comfy-lora-count {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+#ins-lora-section .comfy-lora-count.zero {
+  background: var(--surface-soft);
+  color: var(--faint);
+}
+.comfy-lora-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 7px;
+  margin-top: 8px;
+  border-radius: 11px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+}
+.comfy-lora-batch-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  transition: background 0.14s ease, transform 0.12s ease;
+}
+.comfy-lora-batch-toggle:hover {
+  background: var(--surface);
+}
+.comfy-lora-batch-toggle:active {
+  transform: scale(0.96);
+}
+.lora-mini-check {
+  width: 15px;
+  height: 15px;
+  border-radius: 5px;
+  border: 1.5px solid var(--faint);
+  background: var(--surface);
+  display: grid;
+  place-items: center;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.lora-mini-check.all {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+.lora-mini-check.partial {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.comfy-lora-batch-clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--danger);
+  background: var(--danger-soft);
+  transition: opacity 0.14s ease, transform 0.12s ease;
+}
+.comfy-lora-batch-clear:hover {
+  opacity: 0.88;
+}
+.comfy-lora-batch-clear:active {
+  transform: scale(0.96);
+}

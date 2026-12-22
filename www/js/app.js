@@ -3809,12 +3809,24 @@ function renderStudioLoraList() {
   const loras = getActiveLoraList();
   const activeCnt = loras.filter((l) => l.enabled !== false).length;
   if (countEl) {
-    countEl.textContent = topo.isMultiLora && topo.activeStage
-      ? `${topo.activeStage.label} · ${activeCnt} 个已启用`
-      : `${activeCnt} 个已启用`;
+    countEl.textContent = loras.length > 0 ? `${activeCnt} / ${loras.length}` : '0 个';
+    countEl.classList.toggle('zero', activeCnt === 0);
   }
-  const clearBtn = $('btn-clear-comfy-loras');
-  if (clearBtn) clearBtn.style.display = loras.length > 0 ? '' : 'none';
+  const batchBar = $('studio-lora-batch-bar');
+  if (batchBar) batchBar.style.display = loras.length > 0 ? 'flex' : 'none';
+  const miniChk = $('studio-lora-mini-check');
+  const toggleAllText = $('studio-lora-toggle-all-text');
+  const allOn = loras.length > 0 && activeCnt === loras.length;
+  const someOn = activeCnt > 0 && activeCnt < loras.length;
+  if (miniChk) {
+    miniChk.className = 'lora-mini-check' + (allOn ? ' all' : someOn ? ' partial' : '');
+    miniChk.innerHTML = allOn
+      ? '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>'
+      : someOn
+        ? '<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"></line></svg>'
+        : '';
+  }
+  if (toggleAllText) toggleAllText.textContent = allOn ? '全部取消' : '全部勾选';
   if (!loras.length) {
     listEl.innerHTML = topo.isMultiLora && topo.activeStage
       ? `<div class="hint-text">尚未为「${escapeHtml(topo.activeStage.label)}」单独指定 LoRA，留空将沿用工作流原有配置</div>`
@@ -6507,6 +6519,19 @@ function bindEvents() {
     setActiveComfyStageOverride({ scaleBy: safe });
   });
   $('btn-open-lora-picker').addEventListener('click', openLoraPicker);
+  $('btn-toggle-all-comfy-loras')?.addEventListener('click', () => {
+    const cur = getActiveLoraList();
+    if (!cur.length) return;
+    const allOn = cur.every((l) => l && l.enabled !== false);
+    const nextEnabled = !allOn;
+    const nextList = cur.map((l) => ({ ...l, enabled: nextEnabled }));
+    const topo = getComfyWorkflowTopologyInfo();
+    setActiveLoraList(nextList);
+    persistComfySettings();
+    renderStudioLoraList();
+    const scope = topo.isMultiLora && topo.activeStage ? `「${topo.activeStage.label}」` : '当前';
+    showToast(nextEnabled ? `已全部勾选${scope} LoRA` : `已取消勾选${scope}全部 LoRA`);
+  });
   $('btn-clear-comfy-loras')?.addEventListener('click', () => {
     const cur = getActiveLoraList();
     if (!cur.length) return;
