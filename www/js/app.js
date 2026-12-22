@@ -1115,6 +1115,15 @@ async function openSiteDetailModal(item) {
     ? tags.map((t) => `<span class="tag-chip">${escapeHtml(t)}</span>`).join('')
     : `<span class="hint-text">暂无标签，可直接点右下角「送去视觉反推」</span>`;
 
+  const filterRow = $('site-extract-filter-row');
+  const filterChk = $('chk-site-filter-appearance');
+  const extractBtn = $('btn-site-extract-tags');
+  const isDanbooru = item.source === 'danbooru';
+  if (filterRow) filterRow.style.display = isDanbooru ? 'flex' : 'none';
+  if (extractBtn) {
+    extractBtn.textContent = isDanbooru && filterChk?.checked ? '提取纯场景词' : '提取全部标签';
+  }
+
   $('modal-site-detail').style.display = 'flex';
 
   // 安卓端自动加载高清大图
@@ -1159,7 +1168,12 @@ async function handleSiteSendToVision() {
 function handleSiteExtractCleanTags() {
   const item = state.viewingSiteItem;
   if (!item) return;
-  const tags = (item.cleanSceneTags || item.generalTags || '').trim();
+  const isDanbooru = item.source === 'danbooru';
+  const filterAppearance = isDanbooru && Boolean($('chk-site-filter-appearance')?.checked);
+  const tags = (filterAppearance
+    ? (item.cleanSceneTags || item.generalTags || '')
+    : (item.fullPromptTags || item.generalTags || item.cleanSceneTags || '')
+  ).trim();
   if (!tags) {
     showToast('这张图没有可提取的官方标签，试试直接「送去视觉反推」');
     return;
@@ -1168,7 +1182,9 @@ function handleSiteExtractCleanTags() {
   updatePromptPreview();
   $('modal-site-detail').style.display = 'none';
   switchTab('studio');
-  showToast('已自动剥离原角色外貌词并填入创作页');
+  showToast(filterAppearance
+    ? '已过滤原角色外貌词并填入创作页'
+    : (isDanbooru ? '已提取全部标签（不含画师名）并填入创作页' : '已提取标签并填入创作页'));
 }
 
 /* ==================== 画册渲染与查看 ==================== */
@@ -6096,6 +6112,12 @@ function bindEvents() {
   });
   $('btn-site-send-vision').addEventListener('click', handleSiteSendToVision);
   $('btn-site-extract-tags').addEventListener('click', handleSiteExtractCleanTags);
+  $('chk-site-filter-appearance')?.addEventListener('change', (e) => {
+    const btn = $('btn-site-extract-tags');
+    if (btn && state.viewingSiteItem?.source === 'danbooru') {
+      btn.textContent = e.target.checked ? '提取纯场景词' : '提取全部标签';
+    }
+  });
 
   // OC modal actions
   $('btn-quick-new-oc').addEventListener('click', () => openOcModal());

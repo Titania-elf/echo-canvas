@@ -23,6 +23,25 @@ export function extractCleanSceneTags(rawGeneralTagString) {
   return kept.map((t) => t.replaceAll('_', ' ')).join(', ');
 }
 
+export function extractFullDanbooruTags(post) {
+  const parts = [
+    post?.tag_string_character || '',
+    post?.tag_string_copyright || '',
+    post?.tag_string_general || '',
+  ];
+  const seen = new Set();
+  const out = [];
+  for (const part of parts) {
+    for (const raw of String(part).split(/\s+/)) {
+      const t = raw.trim();
+      if (!t || seen.has(t)) continue;
+      seen.add(t);
+      out.push(t.replaceAll('_', ' '));
+    }
+  }
+  return out.join(', ');
+}
+
 function matchesOrientation(width, height, orientation) {
   if (!orientation || orientation === 'all') return true;
   if (!width || !height) return true;
@@ -98,6 +117,7 @@ export async function fetchDanbooruPosts({
         thumbUrl: thumb,
         fullUrl: full,
         generalTags: p.tag_string_general || '',
+        fullPromptTags: extractFullDanbooruTags(p),
         cleanSceneTags: extractCleanSceneTags(p.tag_string_general || ''),
         allTagsDisplay: (p.tag_string_general || '').split(' ').filter(Boolean).slice(0, 18).map((t) => t.replaceAll('_', ' ')),
         pageUrl: `https://danbooru.donmai.us/posts/${p.id}`,

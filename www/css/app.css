@@ -5652,3 +5652,18 @@ button {
     transition: right 0.25s cubic-bezier(0.22, 1, 0.36, 1);
   }
 }
+.site-extract-toggle-row {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+}
