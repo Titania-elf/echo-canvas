@@ -195,9 +195,17 @@ function closeMobileSidebar() {
   $('app-sidebar')?.classList.remove('mobile-open');
   $('sidebar-backdrop')?.classList.remove('show');
 }
+function syncInspectorEdgeTab(isOpen) {
+  const edgeBtn = $('btn-edge-inspector');
+  if (!edgeBtn) return;
+  edgeBtn.classList.toggle('is-open', Boolean(isOpen));
+  edgeBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+}
+
 function closeMobileInspector() {
   $('d-inspector')?.classList.remove('mobile-open');
   $('inspector-backdrop')?.classList.remove('show');
+  syncInspectorEdgeTab(false);
 }
 function setSidebarCollapsed(collapsed) {
   state.sidebarCollapsed = Boolean(collapsed);
@@ -213,6 +221,7 @@ function toggleInspector(forceOpen) {
     const nextOpen = typeof forceOpen === 'boolean' ? forceOpen : !ins.classList.contains('mobile-open');
     ins.classList.toggle('mobile-open', nextOpen);
     bg?.classList.toggle('show', nextOpen);
+    syncInspectorEdgeTab(nextOpen);
   } else {
     state.inspectorOpen = typeof forceOpen === 'boolean' ? forceOpen : !state.inspectorOpen;
     ins.classList.toggle('collapsed', !state.inspectorOpen);
@@ -262,6 +271,8 @@ function switchTab(tabName, { preserveSitePickMode = false } = {}) {
   if (titleEl) titleEl.textContent = PAGE_TITLES[tabName] || '创作';
   const insBtn = $('btn-toggle-inspector');
   if (insBtn) insBtn.style.display = tabName === 'studio' ? '' : 'none';
+  const edgeBtn = $('btn-edge-inspector');
+  if (edgeBtn) edgeBtn.classList.toggle('is-hidden', tabName !== 'studio');
   const engineSeg = $('topbar-engine-seg');
   if (engineSeg) engineSeg.style.display = tabName === 'studio' ? '' : 'none';
   closeMobileSidebar();
@@ -5273,6 +5284,56 @@ function bindEvents() {
   $('btn-toggle-inspector')?.addEventListener('click', () => toggleInspector());
   $('btn-close-inspector')?.addEventListener('click', closeMobileInspector);
   $('inspector-backdrop')?.addEventListener('click', closeMobileInspector);
+
+  const edgeInsBtn = $('btn-edge-inspector');
+  if (edgeInsBtn) {
+    const EDGE_POS_KEY = 'echo_canvas_edge_tab_y';
+    try {
+      const savedY = Number(localStorage.getItem(EDGE_POS_KEY));
+      if (savedY >= 15 && savedY <= 85) {
+        edgeInsBtn.style.setProperty('--edge-tab-top', `${savedY}%`);
+      }
+    } catch {}
+    let dragging = false;
+    let moved = false;
+    let startY = 0;
+    let currentPct = 56;
+    edgeInsBtn.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      dragging = true;
+      moved = false;
+      startY = e.clientY;
+      const rect = edgeInsBtn.getBoundingClientRect();
+      currentPct = ((rect.top + rect.height / 2) / Math.max(1, window.innerHeight)) * 100;
+      edgeInsBtn.setPointerCapture?.(e.pointerId);
+    });
+    edgeInsBtn.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const dy = e.clientY - startY;
+      if (!moved && Math.abs(dy) >= 8) {
+        moved = true;
+        edgeInsBtn.classList.add('is-dragging');
+      }
+      if (moved) {
+        const pct = Math.min(85, Math.max(15, (e.clientY / Math.max(1, window.innerHeight)) * 100));
+        currentPct = Math.round(pct * 10) / 10;
+        edgeInsBtn.style.setProperty('--edge-tab-top', `${currentPct}%`);
+      }
+    });
+    const finishEdgePointer = (e, cancelled = false) => {
+      if (!dragging) return;
+      dragging = false;
+      edgeInsBtn.classList.remove('is-dragging');
+      try { edgeInsBtn.releasePointerCapture?.(e.pointerId); } catch {}
+      if (moved) {
+        try { localStorage.setItem(EDGE_POS_KEY, String(currentPct)); } catch {}
+      } else if (!cancelled) {
+        toggleInspector();
+      }
+    };
+    edgeInsBtn.addEventListener('pointerup', (e) => finishEdgePointer(e, false));
+    edgeInsBtn.addEventListener('pointercancel', (e) => finishEdgePointer(e, true));
+  }
 
   $('btn-theme').addEventListener('click', async () => {
     applyTheme(state.theme === 'light' ? 'dark' : 'light');
