@@ -3921,7 +3921,7 @@ function renderStudioLoraList() {
     return `<div class="lora-stack-item ${enabled ? '' : 'disabled'}" data-lora-idx="${idx}">
       <div class="lora-stack-top">
         <input type="checkbox" class="lora-enable-chk" ${enabled ? 'checked' : ''} />
-        <div class="lora-stack-name" title="${escapeHtml(l.name || l.fileName)}">${escapeHtml(l.name || l.fileName)}</div>
+        <button type="button" class="lora-stack-name" title="点击预览：${escapeHtml(l.name || l.fileName)}">${escapeHtml(l.name || l.fileName)}</button>
         <div class="lora-weight-ctrl">
           <button type="button" class="lora-weight-step" data-delta="-0.05" title="减少权重" aria-label="减少权重">−</button>
           <input type="number" inputmode="decimal" class="lora-weight-input" min="-2" max="3" step="0.05" value="${val.toFixed(2)}" aria-label="LoRA 权重" />
@@ -3949,6 +3949,7 @@ function renderStudioLoraList() {
       cur.clipStrength = clamped;
       setActiveLoraList(nextList);
       if (formatInput && weightInput) weightInput.value = clamped.toFixed(2);
+      updateLoraPreviewPopoverWeight(idx, clamped);
       if (persist) persistComfySettings();
     };
     row.querySelector('.lora-enable-chk')?.addEventListener('change', (e) => {
@@ -3980,7 +3981,15 @@ function renderStudioLoraList() {
         applyWeight(base + delta, { formatInput: true, persist: true });
       });
     });
+    row.querySelector('.lora-stack-name')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const curList = getActiveLoraList();
+      const targetLora = curList[idx];
+      if (!targetLora) return;
+      openLoraPreviewPopover(targetLora, idx, e.currentTarget);
+    });
     row.querySelector('.lora-stack-rm')?.addEventListener('click', () => {
+      closeLoraPreviewPopover();
       const next = [...getActiveLoraList()];
       next.splice(idx, 1);
       setActiveLoraList(next);
@@ -3997,6 +4006,199 @@ function renderStudioLoraList() {
   });
 }
 
+const loraPreviewPopoverState = {
+  el: null,
+  activeKey: '',
+  activeIdx: -1,
+  anchorEl: null,
+  lookupToken: 0,
+  globalBound: false,
+};
+
+function closeLoraPreviewPopover() {
+  loraPreviewPopoverState.lookupToken += 1;
+  loraPreviewPopoverState.activeKey = '';
+  loraPreviewPopoverState.activeIdx = -1;
+  loraPreviewPopoverState.anchorEl = null;
+  document.querySelectorAll('.lora-stack-name.preview-active').forEach((el) => {
+    el.classList.remove('preview-active');
+  });
+  if (loraPreviewPopoverState.el) {
+    loraPreviewPopoverState.el.classList.remove('open');
+    loraPreviewPopoverState.el.style.display = 'none';
+  }
+}
+
+function updateLoraPreviewPopoverWeight(idx, weightVal) {
+  if (loraPreviewPopoverState.activeIdx !== idx || !loraPreviewPopoverState.el) return;
+  const wEl = loraPreviewPopoverState.el.querySelector('.lora-preview-weight');
+  if (wEl) wEl.textContent = `权重 ${Number(weightVal ?? 0.8).toFixed(2)}`;
+}
+
+function positionLoraPreviewPopover(popEl, anchorEl) {
+  if (!popEl || !anchorEl || !document.body.contains(anchorEl)) return;
+  const rowEl = anchorEl.closest('.lora-stack-item') || anchorEl;
+  const inspectorEl = anchorEl.closest('.d-inspector');
+  const rowRect = rowEl.getBoundingClientRect();
+  const insRect = inspectorEl ? inspectorEl.getBoundingClientRect() : rowRect;
+  const popW = popEl.offsetWidth || 224;
+  const popH = popEl.offsetHeight || 292;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const margin = 12;
+
+  let left;
+  let top;
+  const spaceLeft = insRect.left - margin;
+  if (spaceLeft >= popW + 10) {
+    left = Math.max(margin, insRect.left - popW - 10);
+    top = Math.min(Math.max(margin, rowRect.top - 12), Math.max(margin, vh - popH - margin));
+  } else {
+    left = Math.min(Math.max(margin, rowRect.left + (rowRect.width - popW) / 2), Math.max(margin, vw - popW - margin));
+    const spaceAbove = rowRect.top - margin;
+    const spaceBelow = vh - rowRect.bottom - margin;
+    if (spaceAbove >= popH + 8 || spaceAbove >= spaceBelow) {
+      top = Math.max(margin, rowRect.top - popH - 8);
+    } else {
+      top = Math.min(Math.max(margin, vh - popH - margin), rowRect.bottom + 8);
+    }
+  }
+  popEl.style.left = `${Math.round(left)}px`;
+  popEl.style.top = `${Math.round(top)}px`;
+}
+
+function ensureLoraPreviewPopoverEl() {
+  if (!loraPreviewPopoverState.el) {
+    const el = document.createElement('div');
+    el.id = 'lora-preview-popover';
+    el.className = 'lora-preview-popover';
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-label', 'LoRA 预览图');
+    el.style.display = 'none';
+    document.body.appendChild(el);
+    loraPreviewPopoverState.el = el;
+  }
+  if (!loraPreviewPopoverState.globalBound) {
+    loraPreviewPopoverState.globalBound = true;
+    document.addEventListener('pointerdown', (e) => {
+      const pop = loraPreviewPopoverState.el;
+      if (!pop || !pop.classList.contains('open')) return;
+      const t = e.target;
+      if (pop.contains(t)) return;
+      if (t.closest && (t.closest('.lora-stack-name') || t.closest('.lora-weight-ctrl'))) return;
+      closeLoraPreviewPopover();
+    }, true);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && loraPreviewPopoverState.el?.classList.contains('open')) {
+        closeLoraPreviewPopover();
+      }
+    });
+    window.addEventListener('resize', () => {
+      if (loraPreviewPopoverState.el?.classList.contains('open') && loraPreviewPopoverState.anchorEl) {
+        positionLoraPreviewPopover(loraPreviewPopoverState.el, loraPreviewPopoverState.anchorEl);
+      }
+    });
+  }
+  return loraPreviewPopoverState.el;
+}
+
+function findLoraPreviewInCatalog(lora) {
+  const catalog = Array.isArray(state.loraCatalog) ? state.loraCatalog : [];
+  if (!catalog.length || !lora) return null;
+  const targets = new Set([lora.fileName, lora.rawFileName, lora.name].filter(Boolean).map((s) => String(s).toLowerCase()));
+  return catalog.find((it) => {
+    const keys = [it.fileName, it.rawFileName, it.name].filter(Boolean).map((s) => String(s).toLowerCase());
+    return keys.some((k) => targets.has(k));
+  }) || null;
+}
+
+function renderLoraPreviewPopoverBody(popEl, lora, { searching = false } = {}) {
+  const title = lora.name || lora.fileName || '未命名 LoRA';
+  const weightText = `权重 ${Number(lora.strength ?? 0.8).toFixed(2)}`;
+  const mediaHtml = searching
+    ? '<div class="lm-card-placeholder">查找预览图中...</div>'
+    : buildComfyPreviewHtml(lora.previewUrl, title, '暂无预览图', lora.previewFallbacks || []);
+  popEl.innerHTML = `
+    <div class="lora-preview-media-box">
+      ${mediaHtml}
+      ${lora.baseModel ? `<span class="lora-preview-base">${escapeHtml(lora.baseModel)}</span>` : ''}
+      <button type="button" class="lora-preview-close" title="关闭预览" aria-label="关闭预览">✕</button>
+    </div>
+    <div class="lora-preview-info">
+      <div class="lora-preview-title" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
+      <div class="lora-preview-meta">
+        <span class="lora-preview-weight">${escapeHtml(weightText)}</span>
+      </div>
+    </div>
+  `;
+  popEl.querySelector('.lora-preview-close')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeLoraPreviewPopover();
+  });
+  if (!searching) {
+    hydrateComfyPreviews(popEl);
+  }
+}
+
+async function openLoraPreviewPopover(lora, idx, anchorEl) {
+  if (!lora || !anchorEl) return;
+  const key = `${idx}:${String(lora.fileName || lora.name || '').toLowerCase()}`;
+  if (loraPreviewPopoverState.activeKey === key && loraPreviewPopoverState.el?.classList.contains('open')) {
+    closeLoraPreviewPopover();
+    return;
+  }
+
+  document.querySelectorAll('.lora-stack-name.preview-active').forEach((el) => el.classList.remove('preview-active'));
+  anchorEl.classList.add('preview-active');
+
+  const popEl = ensureLoraPreviewPopoverEl();
+  const token = ++loraPreviewPopoverState.lookupToken;
+  loraPreviewPopoverState.activeKey = key;
+  loraPreviewPopoverState.activeIdx = idx;
+  loraPreviewPopoverState.anchorEl = anchorEl;
+
+  if (!lora.previewUrl) {
+    const cachedHit = findLoraPreviewInCatalog(lora);
+    if (cachedHit?.previewUrl) {
+      lora.previewUrl = cachedHit.previewUrl;
+      lora.previewFallbacks = Array.isArray(cachedHit.previewFallbacks) ? cachedHit.previewFallbacks : [];
+      if (!lora.baseModel && cachedHit.baseModel) lora.baseModel = cachedHit.baseModel;
+    }
+  }
+
+  const host = (state.settings?.comfy?.host || '').trim();
+  const needLookup = !lora.previewUrl && Boolean(host);
+
+  renderLoraPreviewPopoverBody(popEl, lora, { searching: needLookup });
+  popEl.style.display = 'flex';
+  popEl.classList.add('open');
+  positionLoraPreviewPopover(popEl, anchorEl);
+
+  if (needLookup) {
+    try {
+      const searchName = String(lora.name || lora.fileName || '').replace(/\.[^.]+$/, '').split(/[\\/]/).pop().trim();
+      if (searchName) {
+        const res = await fetchComfyLoras(host, { search: searchName, page: 1, pageSize: 12 });
+        if (loraPreviewPopoverState.lookupToken !== token) return;
+        const items = Array.isArray(res?.items) ? res.items : [];
+        const targets = new Set([lora.fileName, lora.rawFileName, lora.name, searchName].filter(Boolean).map((s) => String(s).toLowerCase()));
+        const matched = items.find((it) => {
+          const keys = [it.fileName, it.rawFileName, it.name].filter(Boolean).map((s) => String(s).toLowerCase());
+          return keys.some((k) => targets.has(k));
+        }) || items[0] || null;
+        if (matched?.previewUrl) {
+          lora.previewUrl = matched.previewUrl;
+          lora.previewFallbacks = Array.isArray(matched.previewFallbacks) ? matched.previewFallbacks : [];
+          if (!lora.baseModel && matched.baseModel) lora.baseModel = matched.baseModel;
+          persistComfySettings();
+        }
+      }
+    } catch {}
+    if (loraPreviewPopoverState.lookupToken !== token) return;
+    renderLoraPreviewPopoverBody(popEl, lora, { searching: false });
+    positionLoraPreviewPopover(popEl, anchorEl);
+  }
+}
 function getActiveComfyWorkflow() {
   const wfId = state.settings.comfy.workflowId || '';
   return state.workflows.find((w) => w.id === wfId) || null;
@@ -4888,7 +5090,7 @@ function renderLoraPickerGrid() {
     if (existIdx >= 0) {
       list.splice(existIdx, 1);
     } else {
-      list.push({ name: item.name, fileName: item.fileName, rawFileName: item.rawFileName, strength: item.strength || 0.8, clipStrength: item.strength || 0.8, enabled: true, triggerWords: item.triggerWords || [], previewUrl: item.previewUrl || '', baseModel: item.baseModel || '' });
+      list.push({ name: item.name, fileName: item.fileName, rawFileName: item.rawFileName, strength: item.strength || 0.8, clipStrength: item.strength || 0.8, enabled: true, triggerWords: item.triggerWords || [], previewUrl: item.previewUrl || '', previewFallbacks: Array.isArray(item.previewFallbacks) ? item.previewFallbacks : [], baseModel: item.baseModel || '' });
       nowSelected = true;
     }
     setActiveLoraList(list);
