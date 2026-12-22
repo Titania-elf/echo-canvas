@@ -2910,6 +2910,16 @@ function getEngineLabel(engine) {
   return engine === 'comfy' ? 'ComfyUI' : 'NovelAI';
 }
 
+function countPresetComfyLoras(cfg = {}) {
+  let count = Array.isArray(cfg.selectedLoras) ? cfg.selectedLoras.length : 0;
+  if (cfg.stageLoras && typeof cfg.stageLoras === 'object') {
+    Object.values(cfg.stageLoras).forEach((list) => {
+      if (Array.isArray(list)) count += list.length;
+    });
+  }
+  return count;
+}
+
 function captureCurrentEngineConfig(engine, { bindExtra = false } = {}) {
   if (engine === 'comfy') {
     const c = state.settings.comfy;
@@ -2927,6 +2937,16 @@ function captureCurrentEngineConfig(engine, { bindExtra = false } = {}) {
     };
     if (bindExtra) {
       snap.selectedLoras = structuredClone(Array.isArray(c.selectedLoras) ? c.selectedLoras : []);
+      const stageLoras = {};
+      const wfOv = wf ? c.workflowStageOverrides?.[wf.id] : null;
+      if (wfOv && typeof wfOv === 'object') {
+        Object.entries(wfOv).forEach(([nodeId, ov]) => {
+          if (Array.isArray(ov?.loras) && ov.loras.length) {
+            stageLoras[nodeId] = structuredClone(ov.loras);
+          }
+        });
+      }
+      snap.stageLoras = stageLoras;
     }
     return snap;
   }
@@ -2990,8 +3010,9 @@ function formatEnginePresetSummaryHtml(engine, cfg = {}) {
   if (engine === 'comfy') {
     const wfName = state.workflows.find((w) => w.id === cfg.workflowId)?.name || cfg.workflowName || '未选择工作流';
     const modelName = cfg.checkpoint || '不覆盖工作流自带底模';
+    const boundLoraCount = countPresetComfyLoras(cfg);
     const extraLine = cfg.bindExtra
-      ? `<div><strong>绑定 LoRA：</strong>${Array.isArray(cfg.selectedLoras) && cfg.selectedLoras.length ? `${cfg.selectedLoras.length} 个` : '无（切换时清空）'}</div>`
+      ? `<div><strong>绑定 LoRA：</strong>${boundLoraCount ? `${boundLoraCount} 个` : '无（切换时清空）'}</div>`
       : '';
     return `
       <div><strong>工作流：</strong>${escapeHtml(wfName)}</div>
@@ -3017,7 +3038,7 @@ function formatEnginePresetOneLine(engine, cfg = {}) {
     const wfName = state.workflows.find((w) => w.id === cfg.workflowId)?.name || cfg.workflowName || '未选择工作流';
     const modelShort = cfg.checkpoint ? cfg.checkpoint.split(/[\\/]/).pop() : '工作流默认底模';
     const base = `${wfName} · ${modelShort} · ${Number(cfg.steps || 26)}步 / CFG ${Number(cfg.cfg || 6.5)} · ${cfg.sampler || 'euler_ancestral'} / ${cfg.scheduler || 'normal'}`;
-    return cfg.bindExtra ? `${base} · 含 LoRA(${Array.isArray(cfg.selectedLoras) ? cfg.selectedLoras.length : 0})` : base;
+    return cfg.bindExtra ? `${base} · 含 LoRA(${countPresetComfyLoras(cfg)})` : base;
   }
   const base = `${formatNaiModelShort(cfg.model, cfg.customModelId)} · ${Number(cfg.steps || 28)}步 / CFG ${Number(cfg.scale || 5.5)} · ${cfg.sampler || 'k_euler_ancestral'}`;
   return cfg.bindExtra ? `${base} · 含画风配方` : base;
@@ -3084,6 +3105,20 @@ function applyEnginePreset(preset) {
     clearAllComfyLoras(targetWfId);
     if (cfg.bindExtra) {
       c.selectedLoras = structuredClone(Array.isArray(cfg.selectedLoras) ? cfg.selectedLoras : []);
+      if (targetWfId && cfg.stageLoras && typeof cfg.stageLoras === 'object') {
+        if (!c.workflowStageOverrides || typeof c.workflowStageOverrides !== 'object') c.workflowStageOverrides = {};
+        if (!c.workflowStageOverrides[targetWfId] || typeof c.workflowStageOverrides[targetWfId] !== 'object') {
+          c.workflowStageOverrides[targetWfId] = {};
+        }
+        Object.entries(cfg.stageLoras).forEach(([nodeId, list]) => {
+          if (Array.isArray(list) && list.length) {
+            c.workflowStageOverrides[targetWfId][nodeId] = {
+              ...(c.workflowStageOverrides[targetWfId][nodeId] || {}),
+              loras: structuredClone(list),
+            };
+          }
+        });
+      }
     }
     persistComfySettings();
     renderComfyStudioPanel();
@@ -3188,7 +3223,10 @@ function updatePresetEditorSummary() {
     previewCfg = { ...baseConfig, bindExtra };
     if (bindExtra && !baseConfig.bindExtra) {
       const curSnap = captureCurrentEngineConfig(engine, { bindExtra: true });
-      if (engine === 'comfy') previewCfg.selectedLoras = curSnap.selectedLoras;
+      if (engine === 'comfy') {
+        previewCfg.selectedLoras = curSnap.selectedLoras;
+        previewCfg.stageLoras = curSnap.stageLoras;
+      }
       else {
         previewCfg.activeRecipeId = curSnap.activeRecipeId;
         previewCfg.activeRecipeName = curSnap.activeRecipeName;
@@ -3230,7 +3268,7 @@ function openEnginePresetEditor(preset = null) {
   }
   if ($('preset-editor-bind-hint')) {
     $('preset-editor-bind-hint').textContent = engine === 'comfy'
-      ? '默认不勾选，切换方案时只切工作流、底模和采样参数，保留当前已选 LoRA。'
+      ? '未勾选时切换方案会自动清空已选 LoRA；勾选后切换方案会自动恢复该方案保存的各阶段 LoRA 组合。'
       : '默认不勾选，切换方案时只切模型和采样参数，保留当前挂载的画风配方。';
   }
   if ($('btn-delete-engine-preset')) $('btn-delete-engine-preset').style.display = preset ? '' : 'none';
@@ -6241,13 +6279,16 @@ function bindEvents() {
         const nextCfg = { ...baseConfig, bindExtra };
         if (bindExtra && !baseConfig.bindExtra) {
           const curSnap = captureCurrentEngineConfig(engine, { bindExtra: true });
-          if (engine === 'comfy') nextCfg.selectedLoras = curSnap.selectedLoras;
-          else {
+          if (engine === 'comfy') {
+            nextCfg.selectedLoras = curSnap.selectedLoras;
+            nextCfg.stageLoras = curSnap.stageLoras;
+          } else {
             nextCfg.activeRecipeId = curSnap.activeRecipeId;
             nextCfg.activeRecipeName = curSnap.activeRecipeName;
           }
         } else if (!bindExtra) {
           delete nextCfg.selectedLoras;
+          delete nextCfg.stageLoras;
           delete nextCfg.activeRecipeId;
           delete nextCfg.activeRecipeName;
         }
