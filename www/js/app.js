@@ -1258,6 +1258,63 @@ function toggleGalleryArtSelection(artId, cardEl) {
   updateGalleryBatchUi();
 }
 
+function readImageDimensions(src) {
+  return new Promise((resolve) => {
+    if (!src) {
+      resolve(null);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      const width = Number(img.naturalWidth) || 0;
+      const height = Number(img.naturalHeight) || 0;
+      resolve(width > 0 && height > 0 ? { width, height } : null);
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+function formatGenerationDuration(ms) {
+  const num = Number(ms);
+  if (!Number.isFinite(num) || num <= 0) return '';
+  if (num < 60000) {
+    return `${Math.max(0.1, num / 1000).toFixed(1)}s`;
+  }
+  const totalSec = Math.round(num / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+}
+
+function formatArtMetaSub(art) {
+  const parts = [];
+  if (art.width > 0 && art.height > 0) {
+    parts.push(`${art.width}×${art.height}`);
+  }
+  const dur = formatGenerationDuration(art.durationMs);
+  if (dur) {
+    parts.push(dur);
+  }
+  return parts.join(' · ');
+}
+
+function syncArtActualDimensions(art, imgEl, sizeTargetEl, formatter) {
+  if (!art || !imgEl) return;
+  const nw = Number(imgEl.naturalWidth) || 0;
+  const nh = Number(imgEl.naturalHeight) || 0;
+  if (nw <= 0 || nh <= 0) return;
+  if (art.width === nw && art.height === nh) return;
+  if (!art.requestedWidth && art.width > 0) art.requestedWidth = art.width;
+  if (!art.requestedHeight && art.height > 0) art.requestedHeight = art.height;
+  art.width = nw;
+  art.height = nh;
+  if (sizeTargetEl) {
+    sizeTargetEl.textContent = formatter ? formatter(art) : `${nw}×${nh}`;
+  }
+  db.addGalleryItem(art).catch(() => {});
+}
+
 function renderGallery() {
   $('gallery-count-sub').textContent = `已收藏 ${state.gallery.length} 张作品`;
   const grid = $('gallery-grid');
@@ -1279,20 +1336,35 @@ function renderGallery() {
   grid.innerHTML = state.gallery
     .map((art) => {
       const selected = state.galleryBatchMode && state.gallerySelectedIds.has(art.id);
+      const metaSub = formatArtMetaSub(art);
       return `<div class="art-card${selected ? ' selected' : ''}" data-art-id="${art.id}">
         <img src="${art.imageDataUrl}" alt="${escapeHtml(art.ocName || '作品')}" loading="lazy" />
         <span class="art-select-badge" aria-hidden="true">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
         </span>
         <div class="art-card-overlay">
-          <span class="art-card-title">${escapeHtml(art.ocName || '自由创作')}</span>
-          <span class="art-engine-tag">${art.engine === 'comfy' ? 'ComfyUI' : 'NAI'}</span>
+          <div class="art-card-head">
+            <span class="art-card-title">${escapeHtml(art.ocName || '自由创作')}</span>
+            <span class="art-engine-tag">${art.engine === 'comfy' ? 'ComfyUI' : 'NAI'}</span>
+          </div>
+          ${metaSub ? `<div class="art-card-sub">${escapeHtml(metaSub)}</div>` : ''}
         </div>
       </div>`;
     })
     .join('');
 
   grid.querySelectorAll('.art-card').forEach((card) => {
+    const art = state.gallery.find((a) => a.id === card.dataset.artId);
+    const imgEl = card.querySelector('img');
+    const subEl = card.querySelector('.art-card-sub');
+    if (art && imgEl) {
+      const onImgReady = () => syncArtActualDimensions(art, imgEl, subEl, formatArtMetaSub);
+      if (imgEl.complete && imgEl.naturalWidth > 0) {
+        onImgReady();
+      } else {
+        imgEl.addEventListener('load', onImgReady, { once: true });
+      }
+    }
     card.addEventListener('click', () => {
       if (state.galleryBatchMode) {
         toggleGalleryArtSelection(card.dataset.artId, card);
@@ -1310,14 +1382,23 @@ function openViewerModal(artId) {
   if (!art) return;
   state.viewingArtId = art.id;
   $('viewer-title').textContent = art.ocName ? `${art.ocName} · 作品详情` : '作品详情';
-  $('viewer-img').src = art.imageDataUrl;
+  const viewerImg = $('viewer-img');
+  viewerImg.src = art.imageDataUrl;
+  const durText = formatGenerationDuration(art.durationMs);
   $('viewer-meta').innerHTML = [
     `<span class="meta-tag">${art.engine === 'comfy' ? '本地 ComfyUI' : 'NovelAI'}</span>`,
-    `<span class="meta-tag">${escapeHtml(art.model || '')}</span>`,
-    `<span class="meta-tag">${art.width}×${art.height}</span>`,
+    art.model ? `<span class="meta-tag">${escapeHtml(art.model)}</span>` : '',
+    `<span class="meta-tag" id="viewer-meta-size">${art.width}×${art.height}</span>`,
+    durText ? `<span class="meta-tag">耗时 ${escapeHtml(durText)}</span>` : '',
     `<span class="meta-tag">Seed: ${art.seed}</span>`,
     art.outfitName ? `<span class="meta-tag">穿搭: ${escapeHtml(art.outfitName)}</span>` : '',
-  ].join('');
+  ].filter(Boolean).join('');
+  const syncViewerSize = () => syncArtActualDimensions(art, viewerImg, $('viewer-meta-size'));
+  if (viewerImg.complete && viewerImg.naturalWidth > 0) {
+    syncViewerSize();
+  } else {
+    viewerImg.addEventListener('load', syncViewerSize, { once: true });
+  }
   $('viewer-prompt').textContent = art.positivePrompt || '';
   $('modal-viewer').style.display = 'flex';
 }
@@ -5208,6 +5289,7 @@ async function handleGenerate() {
   }
 
   state.isGenerating = true;
+  const genStartedAt = performance.now();
   const btn = $('btn-generate');
   const progress = $('gen-progress');
   btn.disabled = true;
@@ -5251,6 +5333,13 @@ async function handleGenerate() {
       });
     }
 
+    const durationMs = Math.max(1, Math.round(performance.now() - genStartedAt));
+    const actualDims = await readImageDimensions(result.imageDataUrl);
+    const requestedWidth = Number(result.width) || 0;
+    const requestedHeight = Number(result.height) || 0;
+    const finalWidth = actualDims?.width || requestedWidth;
+    const finalHeight = actualDims?.height || requestedHeight;
+
     const savedArt = await db.addGalleryItem({
       imageDataUrl: result.imageDataUrl,
       ocId: oc?.id || null,
@@ -5260,8 +5349,11 @@ async function handleGenerate() {
       outfitMap: { ...state.selectedOutfitMap },
       engine: state.activeEngine,
       model: result.model,
-      width: result.width,
-      height: result.height,
+      width: finalWidth,
+      height: finalHeight,
+      requestedWidth: requestedWidth || finalWidth,
+      requestedHeight: requestedHeight || finalHeight,
+      durationMs,
       steps: result.steps,
       cfg: result.cfg,
       seed: result.seed,
@@ -5280,7 +5372,12 @@ async function handleGenerate() {
     if ($('stage-top-actions')) $('stage-top-actions').style.display = 'flex';
     const metaBadge = $('result-meta-badge');
     if (metaBadge) {
-      metaBadge.textContent = `${savedArt.width}×${savedArt.height} · Seed ${savedArt.seed}`;
+      const durText = formatGenerationDuration(savedArt.durationMs);
+      metaBadge.textContent = [
+        `${savedArt.width}×${savedArt.height}`,
+        durText ? `耗时 ${durText}` : '',
+        savedArt.seed !== undefined && savedArt.seed !== '' ? `Seed ${savedArt.seed}` : '',
+      ].filter(Boolean).join(' · ');
       metaBadge.style.display = 'block';
     }
     if ($('btn-result-again')) $('btn-result-again').style.display = 'block';
@@ -6704,7 +6801,7 @@ function bindEvents() {
     }
     $('input-scene-tags').value = art.scenePrompt || '';
     $('input-seed').value = art.seed || '';
-    setCanvasSize(art.width || 832, art.height || 1216);
+    setCanvasSize(art.requestedWidth || art.width || 832, art.requestedHeight || art.height || 1216);
     renderStudioOCs();
     updateEngineUI();
     $('modal-viewer').style.display = 'none';
