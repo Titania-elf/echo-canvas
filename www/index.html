@@ -254,10 +254,16 @@
                   <span class="lora-mini-check" id="studio-lora-mini-check" aria-hidden="true"></span>
                   <span id="studio-lora-toggle-all-text">全部勾选</span>
                 </button>
-                <button type="button" class="comfy-lora-batch-clear" id="btn-clear-comfy-loras">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>
-                  <span>清空</span>
-                </button>
+                <div class="comfy-lora-batch-actions">
+                  <button type="button" class="comfy-lora-batch-save" id="btn-save-comfy-recipe" title="将当前 LoRA 组合存为新配方">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
+                    <span>存为配方</span>
+                  </button>
+                  <button type="button" class="comfy-lora-batch-clear" id="btn-clear-comfy-loras">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>
+                    <span>清空</span>
+                  </button>
+                </div>
               </div>
               <div class="studio-lora-list" id="studio-lora-list">
                 <div class="hint-text">尚未添加 LoRA，可点上方挑选或从 LoRA Manager 导入配方</div>
@@ -1459,6 +1465,65 @@
   </div>
 
   <!-- 弹窗：LoRA Manager 配方库（按文件夹目录浏览） -->
+  <!-- 弹窗：将当前 LoRA 组合存为新配方 -->
+  <div class="modal-backdrop" id="modal-save-comfy-recipe" style="display:none;">
+    <div class="modal-sheet save-recipe-sheet no-bar">
+      <div class="modal-head">
+        <div class="save-recipe-head-title">
+          <h3>存为新配方</h3>
+          <span class="comfy-review-badge" id="save-recipe-stage-badge" style="display:none;"></span>
+        </div>
+        <button class="icon-btn sm" data-close="modal-save-comfy-recipe" type="button">✕</button>
+      </div>
+      <div class="modal-body save-recipe-body">
+        <div class="field">
+          <label>保存到</label>
+          <div class="save-recipe-target-group" id="save-recipe-target-group">
+            <button type="button" class="save-recipe-target-btn active" data-target="lm">LoRA Manager</button>
+            <button type="button" class="save-recipe-target-btn" data-target="local">APP 本地</button>
+            <button type="button" class="save-recipe-target-btn" data-target="both">两边同时存</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="input-save-recipe-name">配方名称</label>
+          <input type="text" id="input-save-recipe-name" class="input" placeholder="例如：清透水彩厚涂 / 夜色胶片光影" maxlength="80" />
+        </div>
+        <div class="field">
+          <label for="input-save-recipe-tags">标签（选填，逗号分隔）</label>
+          <input type="text" id="input-save-recipe-tags" class="input" placeholder="例如：水彩, 厚涂, 人像" />
+        </div>
+        <div class="field">
+          <label>配方封面图</label>
+          <div class="save-recipe-cover-row">
+            <div class="save-recipe-cover-box" id="save-recipe-cover-preview">
+              <span class="hint-text">无封面</span>
+            </div>
+            <div class="save-recipe-cover-actions">
+              <button type="button" class="btn-soft sm" id="btn-save-recipe-cover-latest">用当前成图</button>
+              <button type="button" class="btn-soft sm" id="btn-save-recipe-cover-gallery">从画册选</button>
+              <button type="button" class="btn-soft sm" id="btn-save-recipe-cover-upload">上传图片</button>
+              <input type="file" id="input-save-recipe-cover-file" accept="image/*" style="display:none;" />
+            </div>
+          </div>
+          <div class="save-recipe-gallery-strip no-bar" id="save-recipe-gallery-strip" style="display:none;"></div>
+        </div>
+        <div class="field">
+          <div class="save-recipe-lora-head">
+            <label id="save-recipe-lora-label">包含的 LoRA</label>
+            <label class="save-recipe-check-inline">
+              <input type="checkbox" id="chk-save-recipe-include-disabled" />
+              <span>含未勾选</span>
+            </label>
+          </div>
+          <div class="save-recipe-lora-preview" id="save-recipe-lora-preview"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn-soft" data-close="modal-save-comfy-recipe" type="button">取消</button>
+        <button class="btn-primary" id="btn-confirm-save-recipe" type="button">保存配方</button>
+      </div>
+    </div>
+  </div>
   <div class="modal-backdrop" id="modal-recipe-picker" style="display:none;">
     <div class="modal-sheet tall lora-picker-sheet no-bar">
       <div class="modal-head">
@@ -1471,6 +1536,10 @@
         <button class="icon-btn sm" data-close="modal-recipe-picker">✕</button>
       </div>
       <div class="picker-toolbar">
+        <div class="recipe-source-tabs" id="recipe-source-tabs">
+          <button type="button" class="recipe-source-tab active" data-recipe-src="lm">LoRA Manager</button>
+          <button type="button" class="recipe-source-tab" data-recipe-src="local">APP 本地配方 <span class="recipe-local-count" id="recipe-local-count">0</span></button>
+        </div>
         <div class="input-action-row">
           <input type="search" id="recipe-search-input" class="input" placeholder="搜索配方标题、底模或包含的 LoRA..." />
           <button class="btn-soft sm" id="btn-refresh-recipes">刷新</button>

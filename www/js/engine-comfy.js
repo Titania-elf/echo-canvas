@@ -1723,3 +1723,79 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
     reviewSocket.close();
   }
 }
+
+function buildMultipartFormBody(fields, boundary) {
+  const parts = [];
+  for (const [key, val] of Object.entries(fields)) {
+    if (val === undefined || val === null) continue;
+    parts.push(`--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${String(val)}\r\n`);
+  }
+  parts.push(`--${boundary}--\r\n`);
+  return parts.join('');
+}
+
+export async function saveLoraManagerRecipe(serverUrl, {
+  name,
+  tags = [],
+  loras = [],
+  baseModel = '',
+  imageDataUrl = '',
+  genParams = null,
+} = {}) {
+  const host = normalizeHost(serverUrl);
+  if (!host) throw new Error('请先在「接口配置」中填写本地 ComfyUI 地址');
+  const title = String(name || '').trim();
+  if (!title) throw new Error('请填写配方名称');
+
+  let rawBase64 = '';
+  let ext = '.png';
+  const dataUrl = String(imageDataUrl || '').trim();
+  const dataMatch = dataUrl.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/);
+  if (dataMatch) {
+    const fmt = dataMatch[1].toLowerCase();
+    ext = fmt === 'jpeg' || fmt === 'jpg' ? '.jpg' : fmt === 'webp' ? '.webp' : '.png';
+    rawBase64 = dataMatch[2];
+  } else if (dataUrl && !dataUrl.startsWith('http')) {
+    rawBase64 = dataUrl;
+  }
+
+  const normalizedLoras = (Array.isArray(loras) ? loras : []).map((l) => {
+    const rawFile = String(l.fileName || l.rawFileName || l.name || '').trim();
+    const cleanFile = rawFile.replace(/\.[^.]+$/, '').split(/[\\/]/).pop() || rawFile;
+    return {
+      file_name: cleanFile,
+      name: String(l.name || cleanFile).trim(),
+      weight: Number.isFinite(Number(l.strength)) ? Number(l.strength) : 0.8,
+      exclude: l.enabled === false,
+    };
+  });
+
+  const metadata = {
+    base_model: String(baseModel || '').trim(),
+    loras: normalizedLoras,
+  };
+  if (genParams && typeof genParams === 'object') {
+    metadata.gen_params = genParams;
+  }
+
+  const boundary = `----EchoCanvasRecipe${Date.now()}${Math.random().toString(36).slice(2, 8)}`;
+  const body = buildMultipartFormBody({
+    name: title,
+    tags: JSON.stringify(Array.isArray(tags) ? tags : []),
+    metadata: JSON.stringify(metadata),
+    image_base64: rawBase64,
+    extension: ext,
+  }, boundary);
+
+  const res = await smartHttpJson({
+    url: `${host}/api/lm/recipes/save`,
+    method: 'POST',
+    headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+    body,
+    timeoutMs: 30000,
+  });
+  if (res?.error) {
+    throw new Error(String(res.error));
+  }
+  return res;
+}

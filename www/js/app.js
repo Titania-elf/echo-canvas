@@ -24,6 +24,7 @@ import {
   fetchComfyLoraFolders,
   fetchComfyRecipeFolders,
   fetchLoraManagerRecipes,
+  saveLoraManagerRecipe,
   normalizeComfyApiWorkflow,
   inspectComfyWorkflowStages,
   normalizeFolderPath,
@@ -5292,22 +5293,147 @@ function selectRecipeFolder(folderPath) {
   loadRecipePickerList({ refreshFolders: false });
 }
 
-async function openRecipePicker() {
-  if (!state.settings.comfy.serverUrl?.trim()) { showToast('请先在设置里填好本地 ComfyUI 地址'); openSettingsModal('comfy'); return; }
-  const host = state.settings.comfy.serverUrl.trim();
-  if (state.comfyPreviewHost && state.comfyPreviewHost !== host) {
-    clearComfyPreviewCache();
+async function persistLocalComfyRecipes() {
+  if (!Array.isArray(state.localComfyRecipes)) state.localComfyRecipes = [];
+  await db.setSetting('local_comfy_recipes', state.localComfyRecipes).catch(() => {});
+  updateRecipeSourceTabsUi();
+}
+
+function updateRecipeSourceTabsUi() {
+  const src = state.recipeSource === 'local' ? 'local' : 'lm';
+  const countEl = $('recipe-local-count');
+  if (countEl) countEl.textContent = String(Array.isArray(state.localComfyRecipes) ? state.localComfyRecipes.length : 0);
+  document.querySelectorAll('#recipe-source-tabs .recipe-source-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.recipeSrc === src);
+  });
+  const isLocal = src === 'local';
+  const pathBar = $('recipe-path-bar');
+  const subStrip = $('recipe-subfolder-strip');
+  const sidebar = $('recipe-folder-sidebar');
+  const treeToggle = $('btn-toggle-recipe-tree');
+  const refreshBtn = $('btn-refresh-recipes');
+  if (pathBar) pathBar.style.display = isLocal ? 'none' : '';
+  if (subStrip && isLocal) subStrip.style.display = 'none';
+  if (sidebar) sidebar.style.display = isLocal ? 'none' : '';
+  if (treeToggle) treeToggle.style.display = isLocal ? 'none' : '';
+  if (refreshBtn) refreshBtn.style.display = isLocal ? 'none' : '';
+}
+
+function setRecipePickerSource(src) {
+  state.recipeSource = src === 'local' ? 'local' : 'lm';
+  updateRecipeSourceTabsUi();
+  if (state.recipeSource === 'local') {
+    renderLocalRecipePickerGrid();
+  } else {
+    renderRecipeFolderNavigation();
+    loadRecipePickerList({ refreshFolders: !state.recipeFolders?.length });
   }
-  state.comfyPreviewHost = host;
+}
+
+function renderLocalRecipePickerGrid() {
+  const statusEl = $('recipe-picker-status');
+  const grid = $('recipe-picker-grid');
+  const list = Array.isArray(state.localComfyRecipes) ? [...state.localComfyRecipes] : [];
+  const q = ($('recipe-search-input')?.value || '').trim().toLowerCase();
+  const filtered = q
+    ? list.filter((r) => {
+        const hay = [
+          r.title,
+          r.baseModel,
+          ...(Array.isArray(r.tags) ? r.tags : []),
+          ...(Array.isArray(r.loras) ? r.loras.map((l) => `${l.name || ''} ${l.fileName || ''}`) : []),
+        ].join(' ').toLowerCase();
+        return hay.includes(q);
+      })
+    : list;
+  filtered.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  if (statusEl) {
+    statusEl.textContent = `APP 本地配方 · 共 ${filtered.length} 套（离线可用，点「仅套用 LoRA」可保留当前 OC）`;
+  }
+  if (!filtered.length) {
+    grid.innerHTML = `<div class="empty-state">${q ? '没有匹配搜索词的本地配方' : '还没有保存过 APP 本地配方。<br/>在右侧参数栏调好 LoRA 组合后，点「存为配方」即可收藏到这里。'}</div>`;
+    return;
+  }
+  grid.innerHTML = filtered.map((r) => {
+    const pills = (r.loras || []).map((l) => `<span class="recipe-lora-pill">${escapeHtml(l.name || l.fileName)} : ${Number(l.strength ?? 0.8).toFixed(2)}</span>`).join('');
+    const tagPills = (Array.isArray(r.tags) ? r.tags : []).slice(0, 4).map((t) => `<span class="meta-tag">#${escapeHtml(t)}</span>`).join('');
+    const thumbHtml = r.previewDataUrl
+      ? `<img class="comfy-preview-media loaded" src="${r.previewDataUrl}" alt="${escapeHtml(r.title)}" />`
+      : (r.previewUrl ? buildComfyPreviewHtml(r.previewUrl, r.title, '无图') : '<div class="lm-card-placeholder">无封面</div>');
+    return `<div class="recipe-card" data-local-rid="${escapeHtml(r.id)}">
+      <div class="recipe-thumb">${thumbHtml}</div>
+      <div class="recipe-info">
+        <div class="recipe-title-row">
+          <div class="recipe-title">${escapeHtml(r.title)}</div>
+          ${r.baseModel ? `<span class="meta-tag">${escapeHtml(r.baseModel)}</span>` : ''}
+        </div>
+        ${tagPills ? `<div class="recipe-loras">${tagPills}</div>` : ''}
+        <div class="recipe-loras">${pills || '<span class="hint-text">无 LoRA 记录</span>'}</div>
+        <div class="recipe-actions">
+          <button class="btn-soft sm btn-apply-recipe-loras">仅套用 LoRA</button>
+          <button class="btn-primary sm btn-apply-recipe-full">完整套用</button>
+          <button type="button" class="recipe-card-local-del" title="删除此本地配方">删除</button>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+  grid.querySelectorAll('.recipe-card').forEach((card) => {
+    const rid = card.dataset.localRid;
+    const recipe = (state.localComfyRecipes || []).find((r) => r.id === rid);
+    if (!recipe) return;
+    card.querySelector('.btn-apply-recipe-loras')?.addEventListener('click', () => applyRecipe(recipe, 'loras'));
+    card.querySelector('.btn-apply-recipe-full')?.addEventListener('click', () => applyRecipe(recipe, 'full'));
+    card.querySelector('.recipe-card-local-del')?.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      state.localComfyRecipes = (state.localComfyRecipes || []).filter((r) => r.id !== rid);
+      await persistLocalComfyRecipes();
+      renderLocalRecipePickerGrid();
+      showToast(`已删除本地配方「${recipe.title}」`);
+    });
+  });
+  hydrateComfyPreviews(grid, document.querySelector('#modal-recipe-picker .lora-picker-main'));
+}
+
+async function openRecipePicker() {
+  const hasHost = Boolean(state.settings.comfy.serverUrl?.trim());
+  const hasLocal = Array.isArray(state.localComfyRecipes) && state.localComfyRecipes.length > 0;
+  if (!hasHost && !hasLocal) {
+    showToast('请先在设置里填好本地 ComfyUI 地址，或先保存一套 APP 本地配方');
+    openSettingsModal('comfy');
+    return;
+  }
+  if (hasHost) {
+    const host = state.settings.comfy.serverUrl.trim();
+    if (state.comfyPreviewHost && state.comfyPreviewHost !== host) {
+      clearComfyPreviewCache();
+    }
+    state.comfyPreviewHost = host;
+  }
+  if (!hasHost) state.recipeSource = 'local';
+  else if (state.recipeSource !== 'local') state.recipeSource = 'lm';
   ensureRecipeFolderState();
   $('modal-recipe-picker').style.display = 'flex';
-  renderRecipeFolderNavigation();
-  await loadRecipePickerList({ refreshFolders: true });
+  updateRecipeSourceTabsUi();
+  if (state.recipeSource === 'local') {
+    renderLocalRecipePickerGrid();
+  } else {
+    renderRecipeFolderNavigation();
+    await loadRecipePickerList({ refreshFolders: true });
+  }
 }
 
 async function loadRecipePickerList({ refreshFolders = false } = {}) {
+  if (state.recipeSource === 'local') {
+    renderLocalRecipePickerGrid();
+    return;
+  }
   ensureRecipeFolderState();
   const statusEl = $('recipe-picker-status'), grid = $('recipe-picker-grid');
+  if (!state.settings.comfy.serverUrl?.trim()) {
+    statusEl.textContent = '尚未配置本地 ComfyUI 地址，可切换到「APP 本地配方」查看离线收藏';
+    grid.innerHTML = '<div class="empty-state">尚未配置本地 ComfyUI 地址</div>';
+    return;
+  }
   const seq = ++state.recipeRequestSeq;
   statusEl.textContent = '正在从 LoRA Manager 拉取你的配方...'; grid.innerHTML = '';
   try {
@@ -5363,7 +5489,6 @@ function renderRecipePickerGrid() {
   });
   hydrateComfyPreviews(grid, document.querySelector('#modal-recipe-picker .lora-picker-main'));
 }
-
 function applyRecipe(recipe, mode = 'loras') {
   const validLoras = (recipe.loras || []).filter((l) => !l.missing);
   const missingCount = (recipe.loras || []).length - validLoras.length;
@@ -5387,6 +5512,219 @@ function applyRecipe(recipe, mode = 'loras') {
   showToast(mode === 'full' ? `已完整套用配方「${recipe.title}」${warn}` : `已套用配方中的 ${validLoras.length} 个 LoRA${warn}`, 3200);
 }
 
+const saveComfyRecipeDraft = {
+  target: 'lm',
+  coverDataUrl: '',
+};
+
+function generateFallbackRecipeCover(title, loras) {
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 480;
+    canvas.height = 640;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+    const grad = ctx.createLinearGradient(0, 0, 480, 640);
+    grad.addColorStop(0, '#5658e5');
+    grad.addColorStop(1, '#1d2138');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 480, 640);
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.beginPath();
+    ctx.arc(390, 120, 140, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 34px sans-serif';
+    ctx.fillText(String(title || 'LoRA 配方').slice(0, 14), 36, 280);
+    ctx.fillStyle = 'rgba(255,255,255,0.78)';
+    ctx.font = '20px sans-serif';
+    const names = (loras || []).slice(0, 5).map((l) => `${l.name || l.fileName} (${Number(l.strength ?? 0.8).toFixed(2)})`);
+    names.forEach((line, i) => {
+      ctx.fillText(line.slice(0, 26), 36, 340 + i * 34);
+    });
+    return canvas.toDataURL('image/png');
+  } catch {
+    return '';
+  }
+}
+
+function getSaveRecipeTargetLoras() {
+  const all = getActiveLoraList();
+  const includeDisabled = Boolean($('chk-save-recipe-include-disabled')?.checked);
+  return includeDisabled ? all : all.filter((l) => l.enabled !== false);
+}
+
+function renderSaveRecipeCoverBox() {
+  const box = $('save-recipe-cover-preview');
+  if (!box) return;
+  if (saveComfyRecipeDraft.coverDataUrl) {
+    box.innerHTML = `<img src="${saveComfyRecipeDraft.coverDataUrl}" alt="配方封面预览" />`;
+  } else {
+    box.innerHTML = '<span class="hint-text">默认封面</span>';
+  }
+}
+
+function renderSaveRecipeLoraPreview() {
+  const list = getSaveRecipeTargetLoras();
+  const labelEl = $('save-recipe-lora-label');
+  const box = $('save-recipe-lora-preview');
+  if (labelEl) labelEl.textContent = `包含的 LoRA（${list.length} 个）`;
+  if (!box) return;
+  if (!list.length) {
+    box.innerHTML = '<span class="hint-text">当前没有已勾选的 LoRA，可勾选右侧「含未勾选」或先启用至少一条 LoRA</span>';
+    return;
+  }
+  box.innerHTML = list.map((l) => {
+    const off = l.enabled === false;
+    return `<span class="recipe-lora-pill ${off ? 'missing' : ''}">${escapeHtml(l.name || l.fileName)} : ${Number(l.strength ?? 0.8).toFixed(2)}</span>`;
+  }).join('');
+}
+
+function setSaveRecipeTarget(target) {
+  saveComfyRecipeDraft.target = target === 'local' || target === 'both' ? target : 'lm';
+  document.querySelectorAll('#save-recipe-target-group .save-recipe-target-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.target === saveComfyRecipeDraft.target);
+  });
+}
+
+function openSaveComfyRecipeModal() {
+  const allLoras = getActiveLoraList();
+  if (!allLoras.length) {
+    showToast('当前列表还没有 LoRA，先挑几个再来存配方吧');
+    return;
+  }
+  const topo = getComfyLoraStageTopology();
+  const stageBadge = $('save-recipe-stage-badge');
+  if (stageBadge) {
+    if (topo.isMultiLora && topo.activeStage?.label) {
+      stageBadge.textContent = topo.activeStage.label;
+      stageBadge.style.display = 'inline-block';
+    } else {
+      stageBadge.style.display = 'none';
+    }
+  }
+  const hasHost = Boolean(state.settings.comfy.serverUrl?.trim());
+  setSaveRecipeTarget(hasHost ? 'lm' : 'local');
+
+  const nameInput = $('input-save-recipe-name');
+  const tagsInput = $('input-save-recipe-tags');
+  const incChk = $('chk-save-recipe-include-disabled');
+  if (incChk) incChk.checked = false;
+  const enabledLoras = allLoras.filter((l) => l.enabled !== false);
+  const firstLora = enabledLoras[0] || allLoras[0];
+  if (nameInput) nameInput.value = firstLora ? `${firstLora.name || firstLora.fileName} 组合` : '';
+  if (tagsInput) tagsInput.value = '';
+
+  saveComfyRecipeDraft.coverDataUrl = state.lastResult?.imageDataUrl || state.gallery?.[0]?.imageDataUrl || '';
+  const strip = $('save-recipe-gallery-strip');
+  if (strip) strip.style.display = 'none';
+
+  renderSaveRecipeCoverBox();
+  renderSaveRecipeLoraPreview();
+  $('modal-save-comfy-recipe').style.display = 'flex';
+  setTimeout(() => nameInput?.select(), 60);
+}
+
+async function handleConfirmSaveComfyRecipe() {
+  const name = ($('input-save-recipe-name')?.value || '').trim();
+  if (!name) {
+    showToast('请先填写配方名称');
+    $('input-save-recipe-name')?.focus();
+    return;
+  }
+  const loras = getSaveRecipeTargetLoras();
+  if (!loras.length) {
+    showToast('请至少包含 1 个 LoRA');
+    return;
+  }
+  const target = saveComfyRecipeDraft.target;
+  const host = (state.settings.comfy.serverUrl || '').trim();
+  if ((target === 'lm' || target === 'both') && !host) {
+    showToast('尚未配置本地 ComfyUI 地址，可改为存到「APP 本地」');
+    return;
+  }
+  const rawTags = ($('input-save-recipe-tags')?.value || '').trim();
+  const tags = rawTags ? rawTags.split(/[,，、\s]+/).map((t) => t.trim()).filter(Boolean) : [];
+  const baseModel = loras.find((l) => l.baseModel)?.baseModel || state.settings.comfy.checkpoint || '';
+  const coverDataUrl = saveComfyRecipeDraft.coverDataUrl || generateFallbackRecipeCover(name, loras);
+
+  const btn = $('btn-confirm-save-recipe');
+  if (btn) { btn.disabled = true; btn.textContent = '保存中...'; }
+
+  const savedPlaces = [];
+  let lmError = '';
+
+  try {
+    if (target === 'lm' || target === 'both') {
+      try {
+        await saveLoraManagerRecipe(host, {
+          name,
+          tags,
+          loras,
+          baseModel,
+          imageDataUrl: coverDataUrl,
+          genParams: {
+            prompt: ($('input-scene-tags')?.value || '').trim(),
+            steps: state.settings.comfy.steps,
+            cfg_scale: state.settings.comfy.cfg,
+            sampler: state.settings.comfy.sampler,
+            size: `${state.settings.comfy.width || 832}x${state.settings.comfy.height || 1216}`,
+          },
+        });
+        savedPlaces.push('LoRA Manager');
+      } catch (err) {
+        lmError = err?.message || '写入 LoRA Manager 失败';
+      }
+    }
+
+    if (target === 'local' || target === 'both') {
+      let thumbDataUrl = coverDataUrl;
+      if (thumbDataUrl && thumbDataUrl.length > 260000) {
+        try { thumbDataUrl = await compressImageDataUrl(thumbDataUrl, 540, 0.82); } catch {}
+      }
+      const localRecord = {
+        id: `local_recipe_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        title: name,
+        tags,
+        baseModel,
+        checkpoint: state.settings.comfy.checkpoint || '',
+        prompt: ($('input-scene-tags')?.value || '').trim(),
+        steps: state.settings.comfy.steps,
+        cfg: state.settings.comfy.cfg,
+        sampler: state.settings.comfy.sampler,
+        scheduler: state.settings.comfy.scheduler,
+        previewDataUrl: thumbDataUrl,
+        previewUrl: '',
+        loras: loras.map((l) => ({
+          name: l.name || l.fileName,
+          fileName: l.fileName,
+          rawFileName: l.rawFileName,
+          strength: Number(l.strength ?? 0.8),
+          clipStrength: Number(l.clipStrength ?? l.strength ?? 0.8),
+          enabled: l.enabled !== false,
+          triggerWords: Array.isArray(l.triggerWords) ? l.triggerWords : [],
+          previewUrl: l.previewUrl || '',
+        })),
+        createdAt: Date.now(),
+      };
+      state.localComfyRecipes = [localRecord, ...(Array.isArray(state.localComfyRecipes) ? state.localComfyRecipes : [])];
+      await persistLocalComfyRecipes();
+      savedPlaces.push('APP 本地配方');
+    }
+
+    if (savedPlaces.length) {
+      $('modal-save-comfy-recipe').style.display = 'none';
+      const msg = lmError
+        ? `已存到 ${savedPlaces.join('、')}（LoRA Manager 写入失败：${lmError}）`
+        : `已将配方「${name}」保存到 ${savedPlaces.join(' 与 ')}`;
+      showToast(msg, lmError ? 4200 : 2800);
+    } else {
+      showToast(lmError || '保存配方失败', 4000);
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '保存配方'; }
+  }
+}
 /* ==================== 核心动作：视觉反推 & 双引擎生图 ==================== */
 async function handleRunVision() {
   if (!state.refImageDataUrl) {
@@ -7381,6 +7719,54 @@ function bindEvents() {
     if (!state.loraLoading && state.loraHasMore) loadLoraPickerList({ resetPage: false });
   });
   $('btn-open-recipe-picker').addEventListener('click', openRecipePicker);
+  $('btn-save-comfy-recipe')?.addEventListener('click', openSaveComfyRecipeModal);
+  document.querySelectorAll('#recipe-source-tabs .recipe-source-tab').forEach((btn) => {
+    btn.addEventListener('click', () => setRecipePickerSource(btn.dataset.recipeSrc));
+  });
+  document.querySelectorAll('#save-recipe-target-group .save-recipe-target-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setSaveRecipeTarget(btn.dataset.target));
+  });
+  $('chk-save-recipe-include-disabled')?.addEventListener('change', renderSaveRecipeLoraPreview);
+  $('btn-save-recipe-cover-latest')?.addEventListener('click', () => {
+    const latest = state.lastResult?.imageDataUrl || state.gallery?.[0]?.imageDataUrl || '';
+    if (!latest) { showToast('当前还没有生成过图片'); return; }
+    saveComfyRecipeDraft.coverDataUrl = latest;
+    renderSaveRecipeCoverBox();
+  });
+  $('btn-save-recipe-cover-gallery')?.addEventListener('click', () => {
+    const strip = $('save-recipe-gallery-strip');
+    if (!strip) return;
+    if (strip.style.display === 'flex') { strip.style.display = 'none'; return; }
+    const recent = (state.gallery || []).slice(0, 18);
+    if (!recent.length) { showToast('画册里还没有图片'); return; }
+    strip.innerHTML = recent.map((art) => `
+      <button type="button" class="save-recipe-gallery-thumb ${saveComfyRecipeDraft.coverDataUrl === art.imageDataUrl ? 'active' : ''}" data-art-id="${escapeHtml(art.id)}">
+        <img src="${art.imageDataUrl}" alt="画册选图" loading="lazy" />
+      </button>`).join('');
+    strip.querySelectorAll('.save-recipe-gallery-thumb').forEach((thumbBtn) => {
+      thumbBtn.addEventListener('click', () => {
+        const hit = (state.gallery || []).find((a) => a.id === thumbBtn.dataset.artId);
+        if (!hit) return;
+        saveComfyRecipeDraft.coverDataUrl = hit.imageDataUrl;
+        strip.querySelectorAll('.save-recipe-gallery-thumb').forEach((b) => b.classList.toggle('active', b === thumbBtn));
+        renderSaveRecipeCoverBox();
+      });
+    });
+    strip.style.display = 'flex';
+  });
+  $('btn-save-recipe-cover-upload')?.addEventListener('click', () => $('input-save-recipe-cover-file')?.click());
+  $('input-save-recipe-cover-file')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      saveComfyRecipeDraft.coverDataUrl = await compressImageFile(file, 720, 0.86);
+      renderSaveRecipeCoverBox();
+    } catch {
+      showToast('读取封面图片失败');
+    }
+  });
+  $('btn-confirm-save-recipe')?.addEventListener('click', handleConfirmSaveComfyRecipe);
   $('btn-refresh-recipes').addEventListener('click', () => {
     clearComfyPreviewCache({ onlyFailed: true });
     loadRecipePickerList({ refreshFolders: true });
@@ -9427,6 +9813,8 @@ async function init() {
   const savedUpdater = await db.getSetting('updater', null);
   const savedSound = await db.getSetting('sound', null);
   const savedSkills = await db.getSetting('prompt_skills', []);
+  const savedLocalComfyRecipes = await db.getSetting('local_comfy_recipes', []);
+  state.localComfyRecipes = Array.isArray(savedLocalComfyRecipes) ? savedLocalComfyRecipes : [];
   const savedDefVisionSkill = await db.getSetting('default_vision_skill_id', '');
   const savedNaiRecipes = await db.getSetting('nai_recipes', []);
   const savedEnginePresets = await db.getSetting('engine_presets', []);
