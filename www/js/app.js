@@ -4183,7 +4183,7 @@ async function openLoraPreviewPopover(lora, idx, anchorEl) {
     }
   }
 
-  const host = (state.settings?.comfy?.host || '').trim();
+  const host = (state.settings?.comfy?.serverUrl || state.settings?.comfy?.host || '').trim();
   const needLookup = !lora.previewUrl && Boolean(host);
 
   renderLoraPreviewPopoverBody(popEl, lora, { searching: needLookup });
@@ -5593,7 +5593,7 @@ function openSaveComfyRecipeModal() {
     showToast('当前列表还没有 LoRA，先挑几个再来存配方吧');
     return;
   }
-  const topo = getComfyLoraStageTopology();
+  const topo = getComfyWorkflowTopologyInfo();
   const stageBadge = $('save-recipe-stage-badge');
   if (stageBadge) {
     if (topo.isMultiLora && topo.activeStage?.label) {
