@@ -6396,7 +6396,7 @@ async function handleGenerate() {
     $('result-img').style.display = 'block';
     if ($('stage-top-actions')) $('stage-top-actions').style.display = 'flex';
     if ($('btn-result-compare')) {
-      $('btn-result-compare').style.display = state.lastFirstPassDataUrl ? 'flex' : 'none';
+      $('btn-result-compare').style.display = state.lastFirstPassDataUrl ? 'grid' : 'none';
     }
     const metaBadge = $('result-meta-badge');
     if (metaBadge) {
