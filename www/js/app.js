@@ -1244,7 +1244,32 @@ function setGalleryBatchMode(enabled) {
   state.galleryBatchMode = next;
   state.gallerySelectedIds.clear();
   hideGalleryBatchDeleteConfirm();
-  renderGallery();
+  const grid = $('gallery-grid');
+  if (grid) {
+    grid.querySelectorAll('.art-card.selected').forEach((card) => {
+      card.classList.remove('selected');
+    });
+  }
+  updateGalleryBatchUi();
+}
+
+function removeGalleryCardsByIds(ids) {
+  const idSet = new Set(Array.isArray(ids) ? ids : []);
+  if (!idSet.size) return;
+  for (const id of idSet) state.gallerySelectedIds.delete(id);
+  const countEl = $('gallery-count-sub');
+  if (countEl) countEl.textContent = `已收藏 ${state.gallery.length} 张作品`;
+  if (!state.gallery.length) {
+    renderGallery();
+    return;
+  }
+  const grid = $('gallery-grid');
+  if (grid) {
+    grid.querySelectorAll('.art-card').forEach((card) => {
+      if (idSet.has(card.dataset.artId)) card.remove();
+    });
+  }
+  updateGalleryBatchUi();
 }
 
 function toggleGalleryArtSelection(artId, cardEl) {
@@ -7922,9 +7947,10 @@ function bindEvents() {
 
   $('btn-viewer-delete').addEventListener('click', async () => {
     if (!state.viewingArtId) return;
-    await db.deleteGalleryItem(state.viewingArtId);
-    state.gallery = state.gallery.filter((a) => a.id !== state.viewingArtId);
-    renderGallery();
+    const targetId = state.viewingArtId;
+    await db.deleteGalleryItem(targetId);
+    state.gallery = state.gallery.filter((a) => a.id !== targetId);
+    removeGalleryCardsByIds([targetId]);
     $('modal-viewer').style.display = 'none';
     showToast('已从本地画册移除');
   });
@@ -8023,6 +8049,7 @@ function bindEvents() {
       }
       const idSet = new Set(ids);
       state.gallery = state.gallery.filter((a) => !idSet.has(a.id));
+      removeGalleryCardsByIds(ids);
       showToast(`已从本地画册移除 ${ids.length} 张作品`);
     } finally {
       state.galleryBatchBusy = false;
