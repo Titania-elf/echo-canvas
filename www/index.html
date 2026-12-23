@@ -108,6 +108,9 @@
           <div class="d-canvas-col">
             <div class="d-art-stage" id="studio-result-card">
               <div class="stage-top-actions" id="stage-top-actions" style="display:none;">
+                <button class="stage-action-icon" id="btn-result-compare" type="button" title="一采 / 二采对比" aria-label="一采 / 二采对比" style="display:none;">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="2" x2="12" y2="22"/><polyline points="8 9 5 12 8 15"/><polyline points="16 9 19 12 16 15"/></svg>
+                </button>
                 <button class="stage-action-icon" id="btn-result-copy-prompt" type="button" title="复制提示词" aria-label="复制提示词">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                 </button>
@@ -904,6 +907,7 @@
           <div class="settings-group">
             <div class="settings-group-title">应用</div>
             <div class="settings-group-card">
+              <button type="button" class="settings-row" data-open-stab="sound"><div class="settings-row-main"><div class="settings-row-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg></div><div class="settings-row-text"><div class="settings-row-label">出图提示音</div><div class="settings-row-sub">成图完成与一采确认音效提醒</div></div></div><div class="settings-row-right"><span class="settings-status-chip" id="settings-chip-sound"><span class="dot"></span><span>已开启</span></span><span class="settings-row-chevron" aria-hidden="true">›</span></div></button>
               <button type="button" class="settings-row" data-open-stab="update"><div class="settings-row-main"><div class="settings-row-icon rose"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg></div><div class="settings-row-text"><div class="settings-row-label">关于与更新</div><div class="settings-row-sub" id="settings-home-update-sub">v1.2.0 · 内置版本</div></div></div><div class="settings-row-right"><span class="settings-status-chip" id="settings-chip-update"><span class="dot"></span><span>当前版本</span></span><span class="settings-row-chevron" aria-hidden="true">›</span></div></button>
             </div>
           </div>
@@ -1016,6 +1020,43 @@
             <button type="button" class="btn-soft sm" id="btn-bridge-disconnect">断开</button>
           </div>
           <div class="hint-text" id="bridge-status-text" style="margin-top:10px;">未连接</div>
+        </div>
+
+        <!-- 出图提示音设置 -->
+        <div class="stab-panel" id="stab-sound">
+          <label class="dc-toggle-row" style="margin:2px 0 10px;">
+            <span class="dc-toggle-title">出图完成后播放提示音</span>
+            <input type="checkbox" id="chk-sound-enabled" class="dc-switch" checked />
+          </label>
+          <label class="dc-toggle-row" style="margin:0 0 10px;">
+            <span class="dc-toggle-title">ComfyUI 一采等待确认时提醒</span>
+            <input type="checkbox" id="chk-sound-review" class="dc-switch" checked />
+          </label>
+          <label class="dc-toggle-row" style="margin:0 0 14px;">
+            <span class="dc-toggle-title">同时触发轻震动反馈</span>
+            <input type="checkbox" id="chk-sound-vibrate" class="dc-switch" />
+          </label>
+          <div class="field-group">
+            <label class="field-label">提示音风格</label>
+            <div class="sound-preset-grid" id="sound-preset-grid">
+              <button type="button" class="sound-preset-btn active" data-sound-preset="chime">清脆风铃</button>
+              <button type="button" class="sound-preset-btn" data-sound-preset="dingdong">柔和叮咚</button>
+              <button type="button" class="sound-preset-btn" data-sound-preset="droplet">水滴清音</button>
+              <button type="button" class="sound-preset-btn" data-sound-preset="marimba">木琴轻敲</button>
+            </div>
+          </div>
+          <div class="field-group" style="margin-top:12px;">
+            <div class="sound-vol-head">
+              <label class="field-label" style="margin:0;">音量大小</label>
+              <span class="sound-vol-val" id="sound-volume-label">75%</span>
+            </div>
+            <input type="range" id="set-sound-volume" class="sound-vol-slider" min="10" max="100" step="5" value="75" />
+          </div>
+          <div class="row-inline" style="gap:8px;margin-top:12px;">
+            <button type="button" class="btn-soft sm" id="btn-sound-test-complete" style="flex:1;">试听成图音效</button>
+            <button type="button" class="btn-soft sm" id="btn-sound-test-review" style="flex:1;">试听一采提醒</button>
+          </div>
+          <div class="hint-text" style="margin-top:10px;">采用纯前端 Web Audio 实时合成，无需额外权限。点击「绘制」时会自动激活音频通道；若手机静音或 APP 长时间切至后台，系统可能会限制网页发声。</div>
         </div>
 
         <!-- 关于与更新 -->
@@ -1199,6 +1240,43 @@
         <button class="btn-danger-ghost" id="btn-viewer-delete">删除</button>
         <button class="btn-soft" id="btn-viewer-save">存到相册</button>
         <button class="btn-primary" id="btn-viewer-reuse">复用参数</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：一采 / 二采成图对比 -->
+  <div class="modal-backdrop" id="modal-pass-compare" style="display:none;">
+    <div class="modal-sheet compare-sheet">
+      <div class="modal-head compare-head">
+        <h3>一采 / 二采对比</h3>
+        <div class="compare-mode-seg" id="compare-mode-seg" role="tablist" aria-label="对比模式">
+          <button type="button" class="compare-seg-btn active" data-compare-mode="slider">滑动对比</button>
+          <button type="button" class="compare-seg-btn" data-compare-mode="hold">按住闪切</button>
+        </div>
+        <button type="button" class="icon-btn sm" data-close="modal-pass-compare" aria-label="关闭">✕</button>
+      </div>
+      <div class="compare-stage" id="compare-stage">
+        <div class="compare-viewport" id="compare-viewport">
+          <div class="compare-frame" id="compare-frame" style="--split:50%;">
+            <img id="compare-img-after" class="compare-img compare-img-after" alt="二采成图" draggable="false" />
+            <img id="compare-img-before" class="compare-img compare-img-before" alt="一采图" draggable="false" />
+            <div class="compare-divider" id="compare-divider" aria-hidden="true">
+              <div class="compare-handle">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 3 12 9 6"/><polyline points="15 6 21 12 15 18"/></svg>
+              </div>
+            </div>
+            <span class="compare-tag before" id="compare-tag-before">一采</span>
+            <span class="compare-tag after" id="compare-tag-after">二采</span>
+            <span class="compare-hold-pill" id="compare-hold-pill" style="display:none;">二采成图 · 按住看一采</span>
+          </div>
+        </div>
+      </div>
+      <div class="compare-foot">
+        <span class="compare-hint" id="compare-hint">左右拖动分割线对比 · 支持双指缩放</span>
+        <div class="compare-foot-btns">
+          <button type="button" class="btn-soft sm" id="btn-compare-zoom-toggle">2× 细节</button>
+          <button type="button" class="btn-soft sm" id="btn-compare-reset" style="display:none;">重置</button>
+        </div>
       </div>
     </div>
   </div>

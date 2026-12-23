@@ -1060,32 +1060,52 @@ function applyLorasToLmNode(target, lorasList = []) {
   }
 }
 
-function pickFinalComfyOutputImage(promptGraph, outputs) {
-  if (!outputs || typeof outputs !== 'object') return null;
+function getComfyImageRefKey(img) {
+  if (!img?.filename) return '';
+  return `${img.type || 'output'}::${img.subfolder || ''}::${img.filename}`;
+}
+
+function pickComfyOutputImages(promptGraph, outputs) {
+  if (!outputs || typeof outputs !== 'object') return { finalImg: null, firstPassImg: null };
   const depthMap = computeWorkflowDepthMap(promptGraph || {});
   const candidates = [];
   for (const [nodeId, nodeOut] of Object.entries(outputs)) {
-    if (!Array.isArray(nodeOut?.images) || !nodeOut.images.length) continue;
     const ct = String(promptGraph?.[nodeId]?.class_type || '');
     const depth = depthMap.get(String(nodeId)) ?? 0;
     const isCompare = /ImageCompare|Image Comparer/i.test(ct);
     const isSave = /SaveImage|Save Image/i.test(ct);
-    for (let idx = 0; idx < nodeOut.images.length; idx += 1) {
-      const img = nodeOut.images[idx];
-      if (!img?.filename) continue;
-      candidates.push({
-        img,
-        nodeId: String(nodeId),
-        depth,
-        idx,
-        isOutput: img.type === 'output',
-        isSave,
-        isCompare,
-      });
+
+    const groups = [];
+    if (Array.isArray(nodeOut?.images) && nodeOut.images.length) {
+      groups.push({ list: nodeOut.images, slotOffset: 0 });
+    }
+    if (Array.isArray(nodeOut?.a_images) && nodeOut.a_images.length) {
+      groups.push({ list: nodeOut.a_images, slotOffset: 0 });
+    }
+    if (Array.isArray(nodeOut?.b_images) && nodeOut.b_images.length) {
+      groups.push({ list: nodeOut.b_images, slotOffset: 100 });
+    }
+
+    for (const grp of groups) {
+      for (let idx = 0; idx < grp.list.length; idx += 1) {
+        const img = grp.list[idx];
+        if (!img?.filename) continue;
+        candidates.push({
+          img,
+          key: getComfyImageRefKey(img),
+          nodeId: String(nodeId),
+          depth,
+          idx: grp.slotOffset + idx,
+          isOutput: img.type === 'output',
+          isSave,
+          isCompare,
+        });
+      }
     }
   }
-  if (!candidates.length) return null;
-  candidates.sort((a, b) => {
+  if (!candidates.length) return { finalImg: null, firstPassImg: null };
+
+  const sortedFinal = [...candidates].sort((a, b) => {
     if (a.isOutput !== b.isOutput) return a.isOutput ? -1 : 1;
     if (a.isSave !== b.isSave) return a.isSave ? -1 : 1;
     if (a.isCompare !== b.isCompare) return a.isCompare ? 1 : -1;
@@ -1093,7 +1113,68 @@ function pickFinalComfyOutputImage(promptGraph, outputs) {
     if (a.isCompare && b.isCompare) return b.idx - a.idx;
     return (Number(b.nodeId) || 0) - (Number(a.nodeId) || 0);
   });
-  return candidates[0].img;
+
+  const finalCand = sortedFinal[0];
+  const finalKey = finalCand.key;
+
+  // 优先从自带对比节点（ImageCompare / rgthree Image Comparer）提取一采图
+  let firstPassCand = null;
+  const compareByNode = new Map();
+  for (const c of candidates) {
+    if (!c.isCompare) continue;
+    if (!compareByNode.has(c.nodeId)) compareByNode.set(c.nodeId, []);
+    compareByNode.get(c.nodeId).push(c);
+  }
+  for (const list of compareByNode.values()) {
+    const ordered = [...list].sort((a, b) => a.idx - b.idx);
+    const distinct = [];
+    const seen = new Set();
+    for (const item of ordered) {
+      if (!seen.has(item.key)) {
+        seen.add(item.key);
+        distinct.push(item);
+      }
+    }
+    if (distinct.length >= 2) {
+      const picked = distinct.find((x) => x.key !== finalKey) || null;
+      if (picked) {
+        firstPassCand = picked;
+        break;
+      }
+    }
+  }
+
+  // 其次从更浅深度的其它输出/预览节点中提取一采图
+  if (!firstPassCand) {
+    const earlier = candidates.filter((c) => c.key !== finalKey && c.nodeId !== finalCand.nodeId && c.depth < finalCand.depth);
+    if (earlier.length) {
+      earlier.sort((a, b) => {
+        if (a.depth !== b.depth) return a.depth - b.depth;
+        if (a.isCompare !== b.isCompare) return a.isCompare ? 1 : -1;
+        if (a.idx !== b.idx) return a.idx - b.idx;
+        return (Number(a.nodeId) || 0) - (Number(b.nodeId) || 0);
+      });
+      firstPassCand = earlier[0];
+    }
+  }
+
+  // 兜底：若同深度存在多个独立输出节点（例如分支保存/预览），取更早的节点作为一采图
+  if (!firstPassCand) {
+    const others = candidates.filter((c) => c.key !== finalKey && c.nodeId !== finalCand.nodeId);
+    if (others.length) {
+      others.sort((a, b) => {
+        if (a.depth !== b.depth) return a.depth - b.depth;
+        if (a.idx !== b.idx) return a.idx - b.idx;
+        return (Number(a.nodeId) || 0) - (Number(b.nodeId) || 0);
+      });
+      firstPassCand = others[0];
+    }
+  }
+
+  return {
+    finalImg: finalCand.img,
+    firstPassImg: firstPassCand ? firstPassCand.img : null,
+  };
 }
 
 const GENERIC_SAMPLER_TITLES = new Set([
@@ -1536,6 +1617,8 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
     const promptId = queueRes?.prompt_id;
     if (!promptId) throw new Error('ComfyUI 未返回任务编号，请检查工作流或模型名称');
     let outputImageInfo = null;
+    let firstPassImageInfo = null;
+    let reviewFirstPassDataUrl = '';
     let activeAttempts = 0;
 
     while (activeAttempts < 180) {
@@ -1579,6 +1662,11 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
           cancelErr.reroll = decision?.action === 'reroll';
           throw cancelErr;
         }
+        if (!reviewFirstPassDataUrl && loadedImages.length) {
+          const chosenIdx = Array.isArray(decision.selected) && decision.selected.length ? decision.selected[0] : 0;
+          const chosenImg = loadedImages.find((im) => im.index === chosenIdx) || loadedImages[0];
+          if (chosenImg?.dataUrl) reviewFirstPassDataUrl = chosenImg.dataUrl;
+        }
         onProgress('已确认，继续执行后续工作流...');
         continue;
       }
@@ -1589,9 +1677,10 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
       const record = hist?.[promptId];
       if (record?.status?.status_str === 'error') throw new Error('ComfyUI 执行出错，请查看电脑端控制台日志');
       if (record?.outputs) {
-        const picked = pickFinalComfyOutputImage(promptGraph, record.outputs);
-        if (picked) {
-          outputImageInfo = picked;
+        const { finalImg, firstPassImg } = pickComfyOutputImages(promptGraph, record.outputs);
+        if (finalImg) {
+          outputImageInfo = finalImg;
+          firstPassImageInfo = firstPassImg;
           break;
         }
       }
@@ -1601,8 +1690,28 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
     onProgress('正在拉取成图...');
     const query = new URLSearchParams({ filename: outputImageInfo.filename, subfolder: outputImageInfo.subfolder || '', type: outputImageInfo.type || 'output' }).toString();
     const imgBytes = await smartHttpBinary({ url: `${host}/view?${query}`, method: 'GET', timeoutMs: 60000 });
+    const finalMime = detectMediaMime(imgBytes, '', outputImageInfo.filename);
+    const finalDataUrl = bytesToDataUrl(imgBytes, finalMime.startsWith('image/') ? finalMime : 'image/png');
+
+    let firstPassDataUrl = reviewFirstPassDataUrl;
+    if (!firstPassDataUrl && firstPassImageInfo?.filename) {
+      try {
+        const fpQuery = new URLSearchParams({
+          filename: firstPassImageInfo.filename,
+          subfolder: firstPassImageInfo.subfolder || '',
+          type: firstPassImageInfo.type || 'temp',
+        }).toString();
+        const fpBytes = await smartHttpBinary({ url: `${host}/view?${fpQuery}`, method: 'GET', timeoutMs: 30000 });
+        const fpMime = detectMediaMime(fpBytes, '', firstPassImageInfo.filename);
+        firstPassDataUrl = bytesToDataUrl(fpBytes, fpMime.startsWith('image/') ? fpMime : 'image/png');
+      } catch {
+        // 一采预览拉取失败不影响二采主成图展示
+      }
+    }
+
     return {
-      imageDataUrl: bytesToDataUrl(imgBytes, 'image/png'),
+      imageDataUrl: finalDataUrl,
+      firstPassDataUrl,
       seed: finalSeed,
       model: comfyConfig.checkpoint || 'ComfyUI 工作流',
       loraSummary: selectedLoras.filter((l) => l && l.enabled !== false).map((l) => `${l.name || l.fileName}:${l.strength}`).join(', '),

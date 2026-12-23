@@ -187,4 +187,11 @@ export const DEFAULT_SETTINGS = {
     autoCheck: true,
     customManifestUrl: '',
   },
+  sound: {
+    enabled: true,
+    onReview: true,
+    vibrate: false,
+    preset: 'chime',
+    volume: 0.75,
+  },
 };

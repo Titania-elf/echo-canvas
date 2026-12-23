@@ -1,4 +1,5 @@
 import { db, DEFAULT_SETTINGS } from './db.js';
+import { unlockAudio, playNotificationSound } from './sound.js';
 import { compressImageFile, compressImageDataUrl, convertImageForShare, saveImageToSystemGallery, isNativeAndroid, hasNativeHttp, shareImageToDiscordWebhook, shareImagesToDiscordWebhook, shareImageViaSystem, shareImagesViaSystem, formatDiscordPromptBlock, consumePendingShare, onIncomingShare, readClipboardText, smartHttpJson } from './native-bridge.js';
 import {
   confirmBundleReady,
@@ -60,6 +61,7 @@ const state = {
   editingPortraitDataUrl: '',
   editingOutfits: [],
   lastResult: null,
+  lastFirstPassDataUrl: '',
   viewingArtId: null,
   sharingArt: null,
   sharingArts: [],
@@ -2828,6 +2830,7 @@ const SETTINGS_PANEL_TITLES = {
   sites: '图站来源',
   discord: 'Discord 分享',
   bridge: '回声之桥',
+  sound: '出图提示音',
   update: '关于与更新',
 };
 
@@ -2860,6 +2863,9 @@ function refreshSettingsOverviewStatus() {
 
   const hasSites = Boolean(s.sites?.pixivCookie?.trim() || s.sites?.danbooruUser?.trim() || s.sites?.danbooruKey?.trim());
   setSettingsStatusChip('settings-chip-sites', hasSites ? '已配置' : '免登可用', hasSites ? 'ok' : '');
+
+  const soundOn = Boolean(s.sound?.enabled !== false || s.sound?.onReview !== false);
+  setSettingsStatusChip('settings-chip-sound', soundOn ? '已开启' : '已关闭', soundOn ? 'ok' : '');
 
   const buildInfo = getLocalBuildInfo();
   const ns = state.updater?.nativeState;
@@ -2900,6 +2906,16 @@ function openSettingsModal(defaultSubTab = 'home') {
 
   if ($('chk-auto-update')) $('chk-auto-update').checked = s.updater?.autoCheck !== false;
   if ($('input-update-manifest-url')) $('input-update-manifest-url').value = s.updater?.customManifestUrl || '';
+  const snd = { ...DEFAULT_SETTINGS.sound, ...(s.sound || {}) };
+  if ($('chk-sound-enabled')) $('chk-sound-enabled').checked = snd.enabled !== false;
+  if ($('chk-sound-review')) $('chk-sound-review').checked = snd.onReview !== false;
+  if ($('chk-sound-vibrate')) $('chk-sound-vibrate').checked = Boolean(snd.vibrate);
+  const volPct = Math.round(Math.max(0.1, Math.min(1, Number(snd.volume) || 0.75)) * 100);
+  if ($('set-sound-volume')) $('set-sound-volume').value = String(volPct);
+  if ($('sound-volume-label')) $('sound-volume-label').textContent = `${volPct}%`;
+  document.querySelectorAll('#sound-preset-grid .sound-preset-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.soundPreset === (snd.preset || 'chime'));
+  });
   renderUpdaterPanel();
   refreshSettingsOverviewStatus();
 
@@ -5618,10 +5634,334 @@ function openComfyReviewModal(review) {
     rerollBtn.onclick = () => cleanupAndResolve('reroll');
     confirmBtn.onclick = () => cleanupAndResolve('confirm');
     modal.style.display = 'flex';
+    triggerGenNotificationSound('review');
+  });
+}
+
+function getEffectiveSoundConfig() {
+  return { ...DEFAULT_SETTINGS.sound, ...(state.settings.sound || {}) };
+}
+
+function triggerGenNotificationSound(kind = 'complete') {
+  const snd = getEffectiveSoundConfig();
+  if (kind === 'review') {
+    if (snd.onReview === false) return;
+  } else {
+    if (snd.enabled === false) return;
+  }
+  playNotificationSound({
+    preset: snd.preset || 'chime',
+    volume: snd.volume ?? 0.75,
+    kind,
+    vibrate: Boolean(snd.vibrate),
+  }).catch(() => {});
+}
+
+const compareUiState = {
+  mode: 'slider', // 'slider' | 'hold'
+  splitPct: 50,
+  scale: 1,
+  tx: 0,
+  ty: 0,
+  peeking: false,
+  draggingSlider: false,
+  pinchActive: false,
+  pinchStartDist: 0,
+  pinchStartScale: 1,
+  pinchStartMidX: 0,
+  pinchStartMidY: 0,
+  pinchStartTx: 0,
+  pinchStartTy: 0,
+  naturalW: 0,
+  naturalH: 0,
+};
+
+function fitCompareFrameToStage() {
+  const stage = $('compare-stage');
+  const frame = $('compare-frame');
+  const afterImg = $('compare-img-after');
+  if (!stage || !frame || !afterImg) return;
+  const nw = afterImg.naturalWidth || compareUiState.naturalW;
+  const nh = afterImg.naturalHeight || compareUiState.naturalH;
+  if (!nw || !nh) return;
+  compareUiState.naturalW = nw;
+  compareUiState.naturalH = nh;
+  const rect = stage.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const ratio = Math.min(rect.width / nw, rect.height / nh);
+  const w = Math.max(1, Math.round(nw * ratio));
+  const h = Math.max(1, Math.round(nh * ratio));
+  frame.style.width = `${w}px`;
+  frame.style.height = `${h}px`;
+}
+
+function applyCompareTransform() {
+  const vp = $('compare-viewport');
+  const zoomBtn = $('btn-compare-zoom-toggle');
+  const resetBtn = $('btn-compare-reset');
+  if (vp) {
+    vp.style.transform = `translate3d(${compareUiState.tx}px, ${compareUiState.ty}px, 0) scale(${compareUiState.scale})`;
+  }
+  const zoomed = compareUiState.scale > 1.04 || Math.abs(compareUiState.tx) > 2 || Math.abs(compareUiState.ty) > 2;
+  if (zoomBtn) zoomBtn.textContent = compareUiState.scale > 1.04 ? '1× 适配' : '2× 细节';
+  if (resetBtn) resetBtn.style.display = zoomed ? 'inline-flex' : 'none';
+}
+
+function setCompareSplit(pct) {
+  const clamped = Math.max(0, Math.min(100, pct));
+  compareUiState.splitPct = clamped;
+  const frame = $('compare-frame');
+  if (frame) frame.style.setProperty('--split', `${clamped.toFixed(2)}%`);
+}
+
+function setComparePeeking(on) {
+  compareUiState.peeking = Boolean(on);
+  const frame = $('compare-frame');
+  const pill = $('compare-hold-pill');
+  if (frame) frame.classList.toggle('peeking', compareUiState.peeking);
+  if (pill) pill.textContent = compareUiState.peeking ? '一采原图 · 松手回二采' : '二采成图 · 按住看一采';
+}
+
+function setCompareMode(mode) {
+  compareUiState.mode = mode === 'hold' ? 'hold' : 'slider';
+  const frame = $('compare-frame');
+  const pill = $('compare-hold-pill');
+  const hint = $('compare-hint');
+  const isHold = compareUiState.mode === 'hold';
+  if (frame) {
+    frame.classList.toggle('mode-hold', isHold);
+    if (!isHold) frame.classList.remove('peeking');
+  }
+  if (pill) {
+    pill.style.display = isHold ? 'block' : 'none';
+    pill.textContent = '二采成图 · 按住看一采';
+  }
+  if (hint) {
+    hint.textContent = isHold
+      ? '按住画面瞬切一采，松手切回二采 · 支持双指缩放'
+      : '左右拖动分割线对比 · 支持双指缩放';
+  }
+  document.querySelectorAll('#compare-mode-seg .compare-seg-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.compareMode === compareUiState.mode);
+  });
+  setComparePeeking(false);
+}
+
+function resetCompareView() {
+  compareUiState.scale = 1;
+  compareUiState.tx = 0;
+  compareUiState.ty = 0;
+  applyCompareTransform();
+}
+
+function openPassCompareModal(beforeUrl, afterUrl) {
+  if (!beforeUrl || !afterUrl) {
+    showToast('当前成图没有可对比的一采预览图');
+    return;
+  }
+  const modal = $('modal-pass-compare');
+  const beforeImg = $('compare-img-before');
+  const afterImg = $('compare-img-after');
+  const tagBefore = $('compare-tag-before');
+  const tagAfter = $('compare-tag-after');
+  if (!modal || !beforeImg || !afterImg) return;
+
+  compareUiState.naturalW = 0;
+  compareUiState.naturalH = 0;
+  resetCompareView();
+  setCompareSplit(50);
+  setCompareMode(compareUiState.mode || 'slider');
+
+  if (tagBefore) tagBefore.textContent = '一采';
+  if (tagAfter) tagAfter.textContent = '二采';
+
+  beforeImg.onload = () => {
+    if (tagBefore && beforeImg.naturalWidth > 0) {
+      tagBefore.textContent = `一采 ${beforeImg.naturalWidth}×${beforeImg.naturalHeight}`;
+    }
+  };
+  afterImg.onload = () => {
+    if (tagAfter && afterImg.naturalWidth > 0) {
+      tagAfter.textContent = `二采 ${afterImg.naturalWidth}×${afterImg.naturalHeight}`;
+    }
+    fitCompareFrameToStage();
+  };
+
+  beforeImg.src = beforeUrl;
+  afterImg.src = afterUrl;
+  modal.style.display = 'flex';
+  requestAnimationFrame(() => fitCompareFrameToStage());
+}
+
+function bindSoundAndCompareEvents() {
+  const getFormSoundConfig = () => {
+    const activeBtn = document.querySelector('#sound-preset-grid .sound-preset-btn.active');
+    const volNum = Number($('set-sound-volume')?.value || 75);
+    return {
+      preset: activeBtn?.dataset.soundPreset || 'chime',
+      volume: Math.max(0.1, Math.min(1, volNum / 100)),
+      vibrate: Boolean($('chk-sound-vibrate')?.checked),
+    };
+  };
+
+  document.querySelectorAll('#sound-preset-grid .sound-preset-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#sound-preset-grid .sound-preset-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      unlockAudio();
+      const cfg = getFormSoundConfig();
+      playNotificationSound({ ...cfg, kind: 'complete' }).catch(() => {});
+    });
+  });
+
+  $('set-sound-volume')?.addEventListener('input', (e) => {
+    const val = Math.max(10, Math.min(100, Number(e.target.value) || 75));
+    if ($('sound-volume-label')) $('sound-volume-label').textContent = `${val}%`;
+  });
+
+  $('btn-sound-test-complete')?.addEventListener('click', () => {
+    unlockAudio();
+    playNotificationSound({ ...getFormSoundConfig(), kind: 'complete' }).catch(() => {});
+  });
+
+  $('btn-sound-test-review')?.addEventListener('click', () => {
+    unlockAudio();
+    playNotificationSound({ ...getFormSoundConfig(), kind: 'review' }).catch(() => {});
+  });
+
+  $('btn-result-compare')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!state.lastResult?.imageDataUrl || !state.lastFirstPassDataUrl) return;
+    openPassCompareModal(state.lastFirstPassDataUrl, state.lastResult.imageDataUrl);
+  });
+
+  document.querySelectorAll('#compare-mode-seg .compare-seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setCompareMode(btn.dataset.compareMode));
+  });
+
+  $('btn-compare-zoom-toggle')?.addEventListener('click', () => {
+    if (compareUiState.scale > 1.04) {
+      resetCompareView();
+    } else {
+      compareUiState.scale = 2;
+      compareUiState.tx = 0;
+      compareUiState.ty = 0;
+      applyCompareTransform();
+    }
+  });
+
+  $('btn-compare-reset')?.addEventListener('click', () => {
+    resetCompareView();
+    setCompareSplit(50);
+  });
+
+  window.addEventListener('resize', () => {
+    if ($('modal-pass-compare')?.style.display === 'flex') {
+      fitCompareFrameToStage();
+    }
+  });
+
+  const stage = $('compare-stage');
+  const frame = $('compare-frame');
+  if (!stage || !frame) return;
+
+  const updateSplitFromClientX = (clientX) => {
+    const rect = frame.getBoundingClientRect();
+    if (!rect.width) return;
+    const pct = ((clientX - rect.left) / rect.width) * 100;
+    setCompareSplit(pct);
+  };
+
+  // 触屏手势：双指缩放/平移 + 单指滑块或按住闪切
+  stage.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2) {
+      e.preventDefault();
+      compareUiState.draggingSlider = false;
+      setComparePeeking(false);
+      const [t1, t2] = e.touches;
+      compareUiState.pinchActive = true;
+      compareUiState.pinchStartDist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1;
+      compareUiState.pinchStartScale = compareUiState.scale;
+      compareUiState.pinchStartMidX = (t1.clientX + t2.clientX) / 2;
+      compareUiState.pinchStartMidY = (t1.clientY + t2.clientY) / 2;
+      compareUiState.pinchStartTx = compareUiState.tx;
+      compareUiState.pinchStartTy = compareUiState.ty;
+      return;
+    }
+    if (e.touches.length === 1 && !compareUiState.pinchActive) {
+      e.preventDefault();
+      if (compareUiState.mode === 'hold') {
+        setComparePeeking(true);
+      } else {
+        compareUiState.draggingSlider = true;
+        updateSplitFromClientX(e.touches[0].clientX);
+      }
+    }
+  }, { passive: false });
+
+  stage.addEventListener('touchmove', (e) => {
+    if (e.touches.length === 2 && compareUiState.pinchActive) {
+      e.preventDefault();
+      const [t1, t2] = e.touches;
+      const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1;
+      const nextScale = Math.max(1, Math.min(4, compareUiState.pinchStartScale * (dist / compareUiState.pinchStartDist)));
+      const midX = (t1.clientX + t2.clientX) / 2;
+      const midY = (t1.clientY + t2.clientY) / 2;
+      compareUiState.scale = nextScale;
+      if (nextScale <= 1.02) {
+        compareUiState.tx = 0;
+        compareUiState.ty = 0;
+      } else {
+        const maxPan = 240 * nextScale;
+        compareUiState.tx = Math.max(-maxPan, Math.min(maxPan, compareUiState.pinchStartTx + (midX - compareUiState.pinchStartMidX)));
+        compareUiState.ty = Math.max(-maxPan, Math.min(maxPan, compareUiState.pinchStartTy + (midY - compareUiState.pinchStartMidY)));
+      }
+      applyCompareTransform();
+      return;
+    }
+    if (e.touches.length === 1 && compareUiState.draggingSlider && compareUiState.mode === 'slider') {
+      e.preventDefault();
+      updateSplitFromClientX(e.touches[0].clientX);
+    }
+  }, { passive: false });
+
+  const endTouch = (e) => {
+    if (e.touches.length < 2) {
+      compareUiState.pinchActive = false;
+    }
+    if (e.touches.length === 0) {
+      compareUiState.draggingSlider = false;
+      setComparePeeking(false);
+    }
+  };
+  stage.addEventListener('touchend', endTouch);
+  stage.addEventListener('touchcancel', endTouch);
+
+  // 鼠标/桌面端兼容
+  stage.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    if (compareUiState.mode === 'hold') {
+      setComparePeeking(true);
+    } else {
+      compareUiState.draggingSlider = true;
+      updateSplitFromClientX(e.clientX);
+    }
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!compareUiState.draggingSlider || compareUiState.mode !== 'slider') return;
+    updateSplitFromClientX(e.clientX);
+  });
+  window.addEventListener('mouseup', () => {
+    compareUiState.draggingSlider = false;
+    if (compareUiState.peeking) setComparePeeking(false);
   });
 }
 async function handleGenerate() {
   if (state.isGenerating) return;
+  const sndCfg = getEffectiveSoundConfig();
+  if (sndCfg.enabled !== false || sndCfg.onReview !== false) {
+    unlockAudio();
+  }
   syncCanvasSizeFromInputs({ persist: true });
   const { positive, negative, charPrompts, previewText } = assemblePrompts();
   const hasCharPrompts = Array.isArray(charPrompts) && charPrompts.some((c) => c.prompt);
@@ -5708,12 +6048,18 @@ async function handleGenerate() {
 
     state.gallery.unshift(savedArt);
     state.lastResult = savedArt;
+    state.lastFirstPassDataUrl = (state.activeEngine === 'comfy' && result.firstPassDataUrl)
+      ? result.firstPassDataUrl
+      : '';
     renderGallery();
 
     $('stage-empty').style.display = 'none';
     $('result-img').src = savedArt.imageDataUrl;
     $('result-img').style.display = 'block';
     if ($('stage-top-actions')) $('stage-top-actions').style.display = 'flex';
+    if ($('btn-result-compare')) {
+      $('btn-result-compare').style.display = state.lastFirstPassDataUrl ? 'flex' : 'none';
+    }
     const metaBadge = $('result-meta-badge');
     if (metaBadge) {
       const durText = formatGenerationDuration(savedArt.durationMs);
@@ -5725,6 +6071,7 @@ async function handleGenerate() {
       metaBadge.style.display = 'block';
     }
     if ($('btn-result-again')) $('btn-result-again').style.display = 'block';
+    triggerGenNotificationSound('complete');
     showToast('绘制完成，已自动收入本地画册');
   } catch (err) {
     if (err?.isReviewCancel) {
@@ -5887,6 +6234,16 @@ function bindEvents() {
       customManifestUrl: ($('input-update-manifest-url')?.value || '').trim(),
     };
     await db.setSetting('updater', state.settings.updater);
+    const activeSoundPresetBtn = document.querySelector('#sound-preset-grid .sound-preset-btn.active');
+    const soundVolPct = Number($('set-sound-volume')?.value || 75);
+    state.settings.sound = {
+      enabled: Boolean($('chk-sound-enabled')?.checked ?? true),
+      onReview: Boolean($('chk-sound-review')?.checked ?? true),
+      vibrate: Boolean($('chk-sound-vibrate')?.checked ?? false),
+      preset: activeSoundPresetBtn?.dataset.soundPreset || state.settings.sound?.preset || 'chime',
+      volume: Math.max(0.1, Math.min(1, soundVolPct / 100)),
+    };
+    await db.setSetting('sound', state.settings.sound);
   };
   $('chk-auto-update')?.addEventListener('change', async () => {
     await persistUpdaterSettings();
@@ -7109,6 +7466,16 @@ function bindEvents() {
       customManifestUrl: ($('input-update-manifest-url')?.value || '').trim(),
     };
     await db.setSetting('updater', state.settings.updater);
+    const activeSoundPresetBtn = document.querySelector('#sound-preset-grid .sound-preset-btn.active');
+    const soundVolPct = Number($('set-sound-volume')?.value || 75);
+    state.settings.sound = {
+      enabled: Boolean($('chk-sound-enabled')?.checked ?? true),
+      onReview: Boolean($('chk-sound-review')?.checked ?? true),
+      vibrate: Boolean($('chk-sound-vibrate')?.checked ?? false),
+      preset: activeSoundPresetBtn?.dataset.soundPreset || state.settings.sound?.preset || 'chime',
+      volume: Math.max(0.1, Math.min(1, soundVolPct / 100)),
+    };
+    await db.setSetting('sound', state.settings.sound);
     const bridgeUrlInput = $('input-bridge-url');
     const bridgeAutoGenInput = $('chk-bridge-autogen');
     if (bridgeUrlInput) {
@@ -8976,6 +9343,8 @@ async function executeDataCleanAction(action) {
     await db.clearGallery();
     state.gallery = [];
     state.lastResult = null;
+    state.lastFirstPassDataUrl = '';
+    if ($('btn-result-compare')) $('btn-result-compare').style.display = 'none';
     renderGallery();
     renderDataManagement();
     showToast('已清空本地画册');
@@ -9056,6 +9425,7 @@ async function init() {
   const savedSites = await db.getSetting('sites', null);
   const savedDiscord = await db.getSetting('discord', null);
   const savedUpdater = await db.getSetting('updater', null);
+  const savedSound = await db.getSetting('sound', null);
   const savedSkills = await db.getSetting('prompt_skills', []);
   const savedDefVisionSkill = await db.getSetting('default_vision_skill_id', '');
   const savedNaiRecipes = await db.getSetting('nai_recipes', []);
@@ -9074,6 +9444,7 @@ async function init() {
   if (savedSites) state.settings.sites = { ...state.settings.sites, ...savedSites };
   if (savedDiscord) state.settings.discord = { ...state.settings.discord, ...savedDiscord };
   if (savedUpdater) state.settings.updater = { ...state.settings.updater, ...savedUpdater };
+  if (savedSound) state.settings.sound = { ...state.settings.sound, ...savedSound };
   state.promptSkills = Array.isArray(savedSkills) ? savedSkills : [];
   state.defaultVisionSkillId = savedDefVisionSkill || '';
   state.naiRecipes = Array.isArray(savedNaiRecipes) ? savedNaiRecipes : [];
@@ -9140,6 +9511,7 @@ async function init() {
   bindEchoBridgeEvents();
   bindPcPowerEvents();
   bindImageZoomEvents();
+  bindSoundAndCompareEvents();
   bindUpdaterEvents();
   bindDataManagementEvents();
   startEchoBridgePolling();
