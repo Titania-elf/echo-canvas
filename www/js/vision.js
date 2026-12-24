@@ -575,7 +575,7 @@ export async function chatWithAI({ visionConfig, messages = [], systemPrompt = '
   let result;
   try {
     throwIfAborted();
-    const res = await streamFetch(${base}/chat/completions, {
+    const res = await streamFetch(`${base}/chat/completions`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
