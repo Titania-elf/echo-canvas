@@ -218,11 +218,19 @@ export function createCivitaiController(ctx) {
         });
       }
       cv.loadedOnce = true;
+      const scroller = getScrollContainer();
+      const prevScrollTop = (!reset && scroller) ? scroller.scrollTop : 0;
       const newItems = res.items || [];
       cv.items = reset ? newItems : [...cv.items, ...newItems];
       cv.nextCursor = res.nextCursor || '';
       cv.hasMore = Boolean(res.hasMore);
       renderGrid();
+      if (reset) {
+        cv.savedScrollTop = 0;
+        if (cv.detailMode === null) restoreScrollPosition(0);
+      } else if (cv.detailMode === null && prevScrollTop > 0) {
+        restoreScrollPosition(prevScrollTop);
+      }
       updateStatusBar();
       if (moreBtn) {
         moreBtn.style.display = cv.hasMore ? 'block' : 'none';
@@ -248,21 +256,45 @@ export function createCivitaiController(ctx) {
     lb.style.display = 'flex';
   }
 
-  function showDetailShell(title) {
-    const tab = $('tab-civitai');
-    cv.savedScrollTop = tab ? tab.scrollTop : 0;
-    if ($('civ-browse-view')) $('civ-browse-view').style.display = 'none';
-    if ($('civ-detail-view')) $('civ-detail-view').style.display = 'flex';
-    if ($('civ-detail-title')) $('civ-detail-title').textContent = title || '详情';
-    if (tab) tab.scrollTop = 0;
+  function getScrollContainer() {
+    return document.querySelector('.app-main') || $('tab-civitai');
   }
 
-  function closeDetail() {
+  function restoreScrollPosition(y) {
+    const scroller = getScrollContainer();
+    if (!scroller) return;
+    const target = Math.max(0, Number(y) || 0);
+    scroller.scrollTop = target;
+    requestAnimationFrame(() => {
+      scroller.scrollTop = target;
+      requestAnimationFrame(() => {
+        scroller.scrollTop = target;
+      });
+    });
+  }
+
+  function showDetailShell(title) {
+    const scroller = getScrollContainer();
+    const browseEl = $('civ-browse-view');
+    if (browseEl && browseEl.style.display !== 'none') {
+      cv.savedScrollTop = scroller ? scroller.scrollTop : 0;
+    }
+    if (browseEl) browseEl.style.display = 'none';
+    if ($('civ-detail-view')) $('civ-detail-view').style.display = 'flex';
+    if ($('civ-detail-title')) $('civ-detail-title').textContent = title || '详情';
+    if (scroller) scroller.scrollTop = 0;
+  }
+
+  function closeDetail({ restoreScroll = true } = {}) {
     cv.detailMode = null;
     if ($('civ-detail-view')) $('civ-detail-view').style.display = 'none';
     if ($('civ-browse-view')) $('civ-browse-view').style.display = '';
-    const tab = $('tab-civitai');
-    if (tab) tab.scrollTop = cv.savedScrollTop || 0;
+    if (restoreScroll) {
+      restoreScrollPosition(cv.savedScrollTop || 0);
+    } else {
+      cv.savedScrollTop = 0;
+      restoreScrollPosition(0);
+    }
   }
 
   function renderPromptBlockHtml(meta, prefix = 'civ') {
@@ -477,7 +509,7 @@ export function createCivitaiController(ctx) {
           btn.addEventListener('click', () => {
             cv.channel = 'models';
             cv.tag = btn.dataset.civTag || '';
-            closeDetail();
+            closeDetail({ restoreScroll: false });
             loadFeed(true);
           });
         });
@@ -542,7 +574,7 @@ export function createCivitaiController(ctx) {
         cv.channel = ch;
         if ($('input-civ-query')) $('input-civ-query').value = '';
         cv.query = '';
-        closeDetail();
+        closeDetail({ restoreScroll: false });
         loadFeed(true);
       });
     });

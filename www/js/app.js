@@ -115,6 +115,8 @@ const state = {
   siteLayout: 'masonry',
   siteDraftFilter: null,
   siteLastScrollTop: 0,
+  siteModalScrollTop: 0,
+  tabScrollTops: {},
   sitePage: 1,
   siteItems: [],
   siteLoadedOnce: false,
@@ -266,7 +268,27 @@ function setSiteWorkshopPickMode(enabled) {
   }
 }
 
+function restoreMainScroll(y, { syncSiteBar = false } = {}) {
+  const mainScroller = document.querySelector('.app-main');
+  if (!mainScroller) return;
+  const target = Math.max(0, Number(y) || 0);
+  const apply = () => {
+    if (syncSiteBar) state.siteLastScrollTop = target;
+    mainScroller.scrollTop = target;
+  };
+  apply();
+  requestAnimationFrame(() => {
+    apply();
+    requestAnimationFrame(apply);
+  });
+}
+
 function switchTab(tabName, { preserveSitePickMode = false } = {}) {
+  const prevTab = state.activeTab;
+  const mainScroller = document.querySelector('.app-main');
+  if (prevTab && prevTab !== tabName && mainScroller) {
+    state.tabScrollTops[prevTab] = mainScroller.scrollTop;
+  }
   if (tabName !== 'sites' && state.siteWorkshopPickMode) {
     state.siteWorkshopPickMode = false;
     renderSiteWorkshopPickBanner();
@@ -330,6 +352,10 @@ function switchTab(tabName, { preserveSitePickMode = false } = {}) {
     civitaiController.onEnterTab();
   }
   if (tabName === 'data') renderDataManagement();
+  if (prevTab !== tabName) {
+    const savedY = state.tabScrollTops[tabName] || 0;
+    restoreMainScroll(savedY, { syncSiteBar: tabName === 'sites' });
+  }
 }
 
 function updateEngineUI() {
@@ -1074,9 +1100,18 @@ async function loadSitePosts(reset = true) {
       });
     }
 
+    const mainScroller = document.querySelector('.app-main');
+    const prevScrollTop = (!reset && mainScroller) ? mainScroller.scrollTop : 0;
     state.siteLoadedOnce = true;
     state.siteItems = reset ? items : [...state.siteItems, ...items];
     renderSiteResults();
+    if (reset) {
+      state.tabScrollTops.sites = 0;
+      state.siteModalScrollTop = 0;
+      if (state.activeTab === 'sites') restoreMainScroll(0, { syncSiteBar: true });
+    } else if (state.activeTab === 'sites' && prevScrollTop > 0) {
+      restoreMainScroll(prevScrollTop, { syncSiteBar: true });
+    }
 
     const bar = $('site-status-bar');
     bar.style.display = 'block';
@@ -1407,6 +1442,11 @@ async function openCivitaiDetailModal(model) {
 }
 
 async function openSiteDetailModal(item) {
+  const mainScroller = document.querySelector('.app-main');
+  if (mainScroller) {
+    state.siteModalScrollTop = mainScroller.scrollTop;
+    state.tabScrollTops.sites = mainScroller.scrollTop;
+  }
   state.viewingSiteItem = item;
   $('site-detail-title').textContent = item.title || '图站作品详情';
   const detailImgEl = $('site-detail-img');
@@ -6930,12 +6970,21 @@ function bindEvents() {
 
   document.querySelectorAll('[data-close]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      $(btn.dataset.close).style.display = 'none';
+      const targetId = btn.dataset.close;
+      $(targetId).style.display = 'none';
+      if (targetId === 'modal-site-detail' && state.activeTab === 'sites') {
+        restoreMainScroll(state.siteModalScrollTop || 0, { syncSiteBar: true });
+      }
     });
   });
   document.querySelectorAll('.modal-backdrop').forEach((bg) => {
     bg.addEventListener('click', (e) => {
-      if (e.target === bg) bg.style.display = 'none';
+      if (e.target === bg) {
+        bg.style.display = 'none';
+        if (bg.id === 'modal-site-detail' && state.activeTab === 'sites') {
+          restoreMainScroll(state.siteModalScrollTop || 0, { syncSiteBar: true });
+        }
+      }
     });
   });
 
