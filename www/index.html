@@ -1526,14 +1526,17 @@
   </div>
 
   <!-- 弹窗：ComfyUI 阶段成图确认 -->
-  <div class="modal-backdrop" id="modal-comfy-review" style="display:none;">
+  <div class="modal-backdrop" id="modal-comfy-review" data-no-backdrop-close="true" style="display:none;">
     <div class="modal-sheet comfy-review-sheet no-bar">
       <div class="modal-head">
         <div class="comfy-review-title-wrap">
           <h3>阶段成图确认</h3>
           <span class="comfy-review-badge" id="comfy-review-badge">等待确认</span>
         </div>
-        <span class="comfy-review-timer" id="comfy-review-timer" style="display:none;"></span>
+        <div class="comfy-review-head-right">
+          <span class="comfy-review-timer" id="comfy-review-timer" style="display:none;"></span>
+          <button class="btn-soft sm comfy-review-min-btn" id="btn-comfy-review-minimize" type="button" title="暂时收起，稍后可随时恢复选图">暂收</button>
+        </div>
       </div>
       <div class="modal-body comfy-review-body">
         <div class="comfy-review-instructions" id="comfy-review-instructions" style="display:none;"></div>
@@ -1547,6 +1550,10 @@
       </div>
     </div>
   </div>
+  <button type="button" class="comfy-review-reopen-pill" id="comfy-review-reopen-pill" style="display:none;">
+    <span class="comfy-review-reopen-dot"></span>
+    <span id="comfy-review-reopen-text">有待选图 · 点此继续</span>
+  </button>
   <!-- 弹窗：一键分享到 Discord -->
   <div class="modal-backdrop" id="modal-discord-share" style="display:none;">
     <div class="modal-sheet dc-share-sheet no-bar">

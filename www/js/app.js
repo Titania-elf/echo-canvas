@@ -6221,6 +6221,9 @@ function openComfyReviewModal(review) {
     const cancelBtn = $('btn-comfy-review-cancel');
     const rerollBtn = $('btn-comfy-review-reroll');
     const confirmBtn = $('btn-comfy-review-confirm');
+    const minBtn = $('btn-comfy-review-minimize');
+    const reopenPill = $('comfy-review-reopen-pill');
+    const reopenText = $('comfy-review-reopen-text');
 
     if (!modal || !stageEl || !confirmBtn) {
       resolve({ action: 'confirm', selected: [0] });
@@ -6322,6 +6325,7 @@ function openComfyReviewModal(review) {
           const m = Math.floor(remSec / 60);
           const s = String(remSec % 60).padStart(2, '0');
           timerEl.textContent = `剩余 ${m}:${s}`;
+          if (reopenText) reopenText.textContent = `有待选图 · 点此继续 (${m}:${s})`;
         };
         tick();
         timerEl.style.display = 'inline-block';
@@ -6339,11 +6343,34 @@ function openComfyReviewModal(review) {
       cancelBtn.onclick = null;
       rerollBtn.onclick = null;
       confirmBtn.onclick = null;
+      if (minBtn) minBtn.onclick = null;
+      if (reopenPill) {
+        reopenPill.onclick = null;
+        reopenPill.style.display = 'none';
+      }
       modal.style.display = 'none';
       const sorted = Array.from(selectedSet).sort((a, b) => a - b);
       resolve({ action, selected: sorted });
     };
 
+    if (minBtn) {
+      minBtn.onclick = () => {
+        if (finished) return;
+        modal.style.display = 'none';
+        if (reopenPill) reopenPill.style.display = 'inline-flex';
+      };
+    }
+    if (reopenPill) {
+      reopenPill.style.display = 'none';
+      if (reopenText && !(Number(review?.deadlineEpochMs) > Date.now())) {
+        reopenText.textContent = '有待选图 · 点此继续';
+      }
+      reopenPill.onclick = () => {
+        if (finished) return;
+        reopenPill.style.display = 'none';
+        modal.style.display = 'flex';
+      };
+    }
     cancelBtn.onclick = () => cleanupAndResolve('cancel');
     rerollBtn.onclick = () => cleanupAndResolve('reroll');
     confirmBtn.onclick = () => cleanupAndResolve('confirm');
@@ -6980,6 +7007,7 @@ function bindEvents() {
   document.querySelectorAll('.modal-backdrop').forEach((bg) => {
     bg.addEventListener('click', (e) => {
       if (e.target === bg) {
+        if (bg.dataset.noBackdropClose === 'true' || bg.id === 'modal-comfy-review') return;
         bg.style.display = 'none';
         if (bg.id === 'modal-site-detail' && state.activeTab === 'sites') {
           restoreMainScroll(state.siteModalScrollTop || 0, { syncSiteBar: true });
