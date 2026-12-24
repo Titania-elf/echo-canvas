@@ -602,6 +602,7 @@ function normalizeCivitaiModel(model) {
   const modelId = Number(model?.id || 0);
   return {
     source: 'civitai',
+    modelType: String(model?.type || 'LORA'),
     id: String(modelId),
     modelId,
     versionId: firstVer?.id || 0,
@@ -631,11 +632,15 @@ export function extractCivitaiModelId(input) {
   return m ? Number(m[1]) : null;
 }
 
+export const CIVITAI_DEFAULT_BASE_MODELS = ['Anima', 'Krea 2', 'MOSS Image'];
+
 export async function fetchCivitaiModels({
   query = '',
   sort = 'Highest Rated',
   period = 'Month',
   baseModel = 'all',
+  modelType = 'lora',
+  tag = '',
   nsfw = false,
   page = 1,
   cursor = '',
@@ -659,13 +664,33 @@ export async function fetchCivitaiModels({
   }
 
   const params = new URLSearchParams();
-  params.set('types', 'LORA');
+  if (modelType === 'checkpoint') {
+    params.append('types', 'Checkpoint');
+  } else if (modelType === 'all') {
+    params.append('types', 'LORA');
+    params.append('types', 'LoCon');
+    params.append('types', 'DoRA');
+    params.append('types', 'Checkpoint');
+  } else {
+    params.append('types', 'LORA');
+    params.append('types', 'LoCon');
+    params.append('types', 'DoRA');
+  }
   params.set('limit', String(limit));
   params.set('sort', sort || 'Highest Rated');
   if (period) params.set('period', period);
   params.set('nsfw', nsfw ? 'true' : 'false');
+
   if (baseModel && baseModel !== 'all') {
-    params.set('baseModels', baseModel);
+    params.append('baseModels', baseModel);
+  } else {
+    for (const bm of CIVITAI_DEFAULT_BASE_MODELS) {
+      params.append('baseModels', bm);
+    }
+  }
+  const cleanTag = String(tag || '').trim();
+  if (cleanTag) {
+    params.set('tag', cleanTag);
   }
   const cleanQuery = String(query || '').trim();
   if (cleanQuery) {

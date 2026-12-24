@@ -1803,12 +1803,13 @@ export async function saveLoraManagerRecipe(serverUrl, {
 /**
  * 查询电脑端 LoRA Manager 是否已下载指定 Civitai 版本
  */
-export async function checkComfyLoraDownloaded(serverUrl, modelVersionId) {
+export async function checkComfyLoraDownloaded(serverUrl, modelVersionId, modelType = 'lora') {
   const host = normalizeHost(serverUrl);
   if (!host || !modelVersionId) return false;
+  const lmType = String(modelType || '').toLowerCase() === 'checkpoint' ? 'checkpoint' : 'lora';
   try {
     const res = await smartHttpJson({
-      url: `${host}/api/lm/model-version-download-status?modelType=lora&modelVersionId=${encodeURIComponent(modelVersionId)}`,
+      url: `${host}/api/lm/model-version-download-status?modelType=${lmType}&modelVersionId=${encodeURIComponent(modelVersionId)}`,
       method: 'GET',
       timeoutMs: 4500,
     });

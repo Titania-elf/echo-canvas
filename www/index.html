@@ -626,6 +626,21 @@
               </button>
             </div>
           </div>
+
+          <div class="civitai-quick-bar no-bar" id="civitai-quick-bar" style="display:none;">
+            <div class="civitai-quick-group" id="civitai-quick-base-group">
+              <button type="button" class="civitai-quick-pill active" data-civ-base="all">全部常用</button>
+              <button type="button" class="civitai-quick-pill" data-civ-base="Anima">Anima</button>
+              <button type="button" class="civitai-quick-pill" data-civ-base="Krea 2">Krea 2</button>
+              <button type="button" class="civitai-quick-pill" data-civ-base="MOSS Image">MOSS</button>
+            </div>
+            <span class="civitai-quick-sep"></span>
+            <div class="civitai-quick-group" id="civitai-quick-type-group">
+              <button type="button" class="civitai-quick-pill active" data-civ-type="lora">LoRA</button>
+              <button type="button" class="civitai-quick-pill" data-civ-type="checkpoint">大模型</button>
+              <button type="button" class="civitai-quick-pill" data-civ-type="all">全部</button>
+            </div>
+          </div>
         </div>
 
         <div class="site-env-banner" id="pixiv-env-hint" style="display:none;">
@@ -1181,15 +1196,32 @@
         </div>
         <div id="sf-civitai-body" style="display:none;">
           <div class="sf-group">
-            <div class="sf-label">底模类型</div>
-            <div class="sf-options civitai-base-opts" id="sf-civitai-base-group">
-              <button type="button" class="sf-opt active" data-val="all">不限</button>
-              <button type="button" class="sf-opt" data-val="Illustrious">Illustrious</button>
-              <button type="button" class="sf-opt" data-val="NoobAI">NoobAI</button>
-              <button type="button" class="sf-opt" data-val="Pony">Pony</button>
-              <button type="button" class="sf-opt" data-val="SDXL 1.0">SDXL</button>
-              <button type="button" class="sf-opt" data-val="Flux.1 D">Flux</button>
-              <button type="button" class="sf-opt" data-val="SD 1.5">SD 1.5</button>
+            <div class="sf-label">模型类型</div>
+            <div class="sf-options cols-3" id="sf-civitai-type-group">
+              <button type="button" class="sf-opt active" data-val="lora">LoRA</button>
+              <button type="button" class="sf-opt" data-val="checkpoint">大模型</button>
+              <button type="button" class="sf-opt" data-val="all">全部</button>
+            </div>
+          </div>
+          <div class="sf-group">
+            <div class="sf-label">底模（已屏蔽视频与其他底模）</div>
+            <div class="sf-options cols-4" id="sf-civitai-base-group">
+              <button type="button" class="sf-opt active" data-val="all">全部常用</button>
+              <button type="button" class="sf-opt" data-val="Anima">Anima</button>
+              <button type="button" class="sf-opt" data-val="Krea 2">Krea 2</button>
+              <button type="button" class="sf-opt" data-val="MOSS Image">MOSS</button>
+            </div>
+          </div>
+          <div class="sf-group">
+            <div class="sf-label">用途标签</div>
+            <div class="sf-options civitai-base-opts" id="sf-civitai-tag-group">
+              <button type="button" class="sf-opt active" data-val="">不限</button>
+              <button type="button" class="sf-opt" data-val="style">画风</button>
+              <button type="button" class="sf-opt" data-val="character">角色</button>
+              <button type="button" class="sf-opt" data-val="clothing">服装</button>
+              <button type="button" class="sf-opt" data-val="pose">姿势</button>
+              <button type="button" class="sf-opt" data-val="concept">概念</button>
+              <button type="button" class="sf-opt" data-val="background">场景</button>
             </div>
           </div>
           <div class="sf-group">
@@ -1269,6 +1301,11 @@
             </div>
           </div>
           <div class="tag-cloud" id="civitai-detail-triggers"></div>
+        </div>
+
+        <div class="civitai-field-row" id="civitai-tags-row" style="display:none;">
+          <span class="civitai-field-label">模型标签（点选可筛同类）</span>
+          <div class="tag-cloud" id="civitai-detail-tags"></div>
         </div>
 
         <div class="civitai-field-row">

@@ -122,6 +122,8 @@ const state = {
   civitaiSort: 'Highest Rated',
   civitaiPeriod: 'Month',
   civitaiBaseModel: 'all',
+  civitaiModelType: 'lora',
+  civitaiTag: '',
   civitaiNsfw: false,
   civitaiNextCursor: '',
   civitaiHasMore: false,
@@ -768,7 +770,13 @@ function getSiteSortContext() {
 function getActiveFilterSummary() {
   const parts = [];
   if (state.activeSite === 'civitai') {
-    if (state.civitaiBaseModel && state.civitaiBaseModel !== 'all') parts.push(state.civitaiBaseModel);
+    if (state.civitaiModelType === 'checkpoint') parts.push('大模型');
+    else if (state.civitaiModelType === 'all') parts.push('LoRA+大模型');
+    if (state.civitaiBaseModel && state.civitaiBaseModel !== 'all') {
+      parts.push(state.civitaiBaseModel === 'MOSS Image' ? 'MOSS' : state.civitaiBaseModel);
+    }
+    const tagMap = { style: '画风', character: '角色', clothing: '服装', pose: '姿势', concept: '概念', background: '场景' };
+    if (state.civitaiTag) parts.push(tagMap[state.civitaiTag] || `#${state.civitaiTag}`);
     const periodMap = { Week: '本周', Month: '本月', Year: '今年', AllTime: '全部时间' };
     if (state.civitaiPeriod && state.civitaiPeriod !== 'Month') parts.push(periodMap[state.civitaiPeriod] || state.civitaiPeriod);
     if (state.civitaiNsfw) parts.push('含 NSFW');
@@ -819,6 +827,18 @@ function updateSiteTabUI() {
       : '筛选';
   }
   if ($('btn-site-filter')) $('btn-site-filter').classList.toggle('active', filterParts.length > 0);
+  const quickBar = $('civitai-quick-bar');
+  if (quickBar) {
+    quickBar.style.display = isCiv ? 'flex' : 'none';
+    if (isCiv) {
+      $('civitai-quick-base-group')?.querySelectorAll('.civitai-quick-pill').forEach((b) => {
+        b.classList.toggle('active', b.dataset.civBase === (state.civitaiBaseModel || 'all'));
+      });
+      $('civitai-quick-type-group')?.querySelectorAll('.civitai-quick-pill').forEach((b) => {
+        b.classList.toggle('active', b.dataset.civType === (state.civitaiModelType || 'lora'));
+      });
+    }
+  }
 
   const isCompact = state.siteLayout === 'compact';
   if ($('site-layout-icon-masonry')) $('site-layout-icon-masonry').style.display = isCompact ? 'none' : 'block';
@@ -865,7 +885,9 @@ function syncFilterSheetControls() {
   const d = state.siteDraftFilter;
   if (!d) return;
   if (state.activeSite === 'civitai') {
+    $('sf-civitai-type-group')?.querySelectorAll('.sf-opt').forEach((b) => b.classList.toggle('active', b.dataset.val === d.civitaiModelType));
     $('sf-civitai-base-group')?.querySelectorAll('.sf-opt').forEach((b) => b.classList.toggle('active', b.dataset.val === d.civitaiBaseModel));
+    $('sf-civitai-tag-group')?.querySelectorAll('.sf-opt').forEach((b) => b.classList.toggle('active', b.dataset.val === (d.civitaiTag || '')));
     $('sf-civitai-period-group')?.querySelectorAll('.sf-opt').forEach((b) => b.classList.toggle('active', b.dataset.val === d.civitaiPeriod));
     $('sf-civitai-nsfw-group')?.querySelectorAll('.sf-opt').forEach((b) => b.classList.toggle('active', b.dataset.val === String(Boolean(d.civitaiNsfw))));
     return;
@@ -883,7 +905,9 @@ function openSiteFilterSheet() {
   if ($('sf-civitai-body')) $('sf-civitai-body').style.display = isCiv ? '' : 'none';
   if (isCiv) {
     state.siteDraftFilter = {
+      civitaiModelType: state.civitaiModelType || 'lora',
       civitaiBaseModel: state.civitaiBaseModel || 'all',
+      civitaiTag: state.civitaiTag || '',
       civitaiPeriod: state.civitaiPeriod || 'Month',
       civitaiNsfw: Boolean(state.civitaiNsfw),
     };
@@ -995,6 +1019,8 @@ async function loadSitePosts(reset = true) {
         sort: state.civitaiSort,
         period: state.civitaiPeriod,
         baseModel: state.civitaiBaseModel,
+        modelType: state.civitaiModelType,
+        tag: state.civitaiTag,
         nsfw: state.civitaiNsfw,
         page: state.sitePage,
         cursor: reset ? '' : state.civitaiNextCursor,
@@ -1026,7 +1052,7 @@ async function loadSitePosts(reset = true) {
     bar.style.display = 'block';
     const filterParts = state.activeSite === 'pinterest' ? [] : getActiveFilterSummary();
     const pinWarn = state.activeSite === 'pinterest' && state._pinBoardWarning ? ` · ${state._pinBoardWarning}` : '';
-    const unitLabel = state.activeSite === 'civitai' ? '个 LoRA' : '幅作品';
+    const unitLabel = state.activeSite === 'civitai' ? (state.civitaiModelType === 'checkpoint' ? '个大模型' : state.civitaiModelType === 'all' ? '个模型' : '个 LoRA') : '幅作品';
     bar.textContent = `${siteTitle} · ${state.siteItems.length} ${unitLabel}${filterParts.length ? ` · ${filterParts.join(' / ')}` : ''}${pinWarn}`;
     const canLoadMore = state.activeSite === 'civitai'
       ? state.civitaiHasMore
@@ -1083,6 +1109,7 @@ function buildSiteCardHtml(item, idx, isCompact) {
     return `<div class="site-art-card civitai-card" data-site-idx="${idx}" ${ratioStyle}>
       ${mediaHtml}
       ${isOwned ? '<span class="civitai-dl-badge">已下载</span>' : ''}
+      ${item.modelType === 'Checkpoint' ? '<span class="civitai-type-badge">大模型</span>' : ''}
       <div class="civitai-card-overlay">
         <div class="civitai-card-title">${escapeHtml(item.title)}</div>
         <div class="civitai-card-sub">
@@ -1253,7 +1280,9 @@ async function renderCivitaiDetailVersion(model, verIdx = 0) {
   const sizeLabel = formatCivitaiSizeKB(ver?.fileSizeKB);
   const metaEl = $('civitai-detail-meta');
   if (metaEl) {
+    const typeLabel = model.modelType === 'Checkpoint' ? '大模型' : (model.modelType || 'LoRA');
     metaEl.innerHTML = [
+      `<span class="meta-tag">${escapeHtml(typeLabel)}</span>`,
       ver?.baseModel ? `<span class="meta-tag">${escapeHtml(ver.baseModel)}</span>` : '',
       `<span class="meta-tag">作者：${escapeHtml(model.artist || '未知')}</span>`,
       model.downloadCount ? `<span class="meta-tag">下载 ${formatCompactCount(model.downloadCount)}</span>` : '',
@@ -1280,7 +1309,7 @@ async function renderCivitaiDetailVersion(model, verIdx = 0) {
 
   const comfyUrl = state.settings.comfy?.serverUrl || '';
   if (comfyUrl && ver?.id && !isOwned) {
-    const ownedLive = await checkComfyLoraDownloaded(comfyUrl, ver.id);
+    const ownedLive = await checkComfyLoraDownloaded(comfyUrl, ver.id, model.modelType);
     if (ownedLive && state.viewingCivitaiModel?.modelId === model.modelId) {
       state.civitaiDownloadedIds.add(ver.id);
       if (metaEl && !metaEl.querySelector('.civitai-owned')) {
@@ -1323,6 +1352,26 @@ async function openCivitaiDetailModal(model) {
     }
   }
 
+  const tagsRow = $('civitai-tags-row');
+  const tagsEl = $('civitai-detail-tags');
+  const modelTags = Array.isArray(model.tags) ? model.tags.slice(0, 12) : [];
+  if (tagsRow && tagsEl) {
+    if (modelTags.length) {
+      tagsRow.style.display = 'flex';
+      tagsEl.innerHTML = modelTags.map((t) => `<button type="button" class="tag-chip civitai-tag-btn" data-civ-tag="${escapeHtml(t)}">${escapeHtml(t)}</button>`).join('');
+      tagsEl.querySelectorAll('.civitai-tag-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.civitaiTag = btn.dataset.civTag || '';
+          $('modal-civitai-detail').style.display = 'none';
+          updateSiteTabUI();
+          loadSitePosts(true);
+        });
+      });
+    } else {
+      tagsRow.style.display = 'none';
+      tagsEl.innerHTML = '';
+    }
+  }
   $('modal-civitai-detail').style.display = 'flex';
   await renderCivitaiDetailVersion(model, 0);
 }
@@ -7492,6 +7541,38 @@ function bindEvents() {
     if (!state.siteDraftFilter) return;
     state.siteDraftFilter.excludeComic = e.target.checked;
   });
+  $('civitai-quick-base-group')?.querySelectorAll('.civitai-quick-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const val = btn.dataset.civBase || 'all';
+      if (state.civitaiBaseModel === val && state.activeSite === 'civitai') return;
+      state.civitaiBaseModel = val;
+      updateSiteTabUI();
+      loadSitePosts(true);
+    });
+  });
+  $('civitai-quick-type-group')?.querySelectorAll('.civitai-quick-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const val = btn.dataset.civType || 'lora';
+      if (state.civitaiModelType === val && state.activeSite === 'civitai') return;
+      state.civitaiModelType = val;
+      updateSiteTabUI();
+      loadSitePosts(true);
+    });
+  });
+  $('sf-civitai-type-group')?.querySelectorAll('.sf-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!state.siteDraftFilter) return;
+      state.siteDraftFilter.civitaiModelType = btn.dataset.val || 'lora';
+      syncFilterSheetControls();
+    });
+  });
+  $('sf-civitai-tag-group')?.querySelectorAll('.sf-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!state.siteDraftFilter) return;
+      state.siteDraftFilter.civitaiTag = btn.dataset.val || '';
+      syncFilterSheetControls();
+    });
+  });
   $('sf-civitai-base-group')?.querySelectorAll('.sf-opt').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (!state.siteDraftFilter) return;
@@ -7515,7 +7596,7 @@ function bindEvents() {
   });
   $('btn-sf-reset').addEventListener('click', () => {
     if (state.activeSite === 'civitai') {
-      state.siteDraftFilter = { civitaiBaseModel: 'all', civitaiPeriod: 'Month', civitaiNsfw: false };
+      state.siteDraftFilter = { civitaiModelType: 'lora', civitaiBaseModel: 'all', civitaiTag: '', civitaiPeriod: 'Month', civitaiNsfw: false };
     } else {
       state.siteDraftFilter = { orientation: 'all', rating: 'general', minScore: 0, excludeComic: false };
     }
@@ -7524,7 +7605,9 @@ function bindEvents() {
   $('btn-sf-apply').addEventListener('click', () => {
     if (state.siteDraftFilter) {
       if (state.activeSite === 'civitai') {
+        state.civitaiModelType = state.siteDraftFilter.civitaiModelType || 'lora';
         state.civitaiBaseModel = state.siteDraftFilter.civitaiBaseModel || 'all';
+        state.civitaiTag = state.siteDraftFilter.civitaiTag || '';
         state.civitaiPeriod = state.siteDraftFilter.civitaiPeriod || 'Month';
         state.civitaiNsfw = Boolean(state.siteDraftFilter.civitaiNsfw);
       } else {
