@@ -562,6 +562,7 @@ function normalizeCivitaiVersion(ver) {
     const url = String(img?.url || '').trim();
     if (!url) continue;
     const isVideo = isCivitaiVideoUrl(url, img?.type);
+    const rawMeta = img?.meta && typeof img.meta === 'object' ? img.meta : null;
     const entry = {
       url,
       thumbUrl: isVideo ? url : normalizeCivitaiImageUrl(url, 450),
@@ -570,6 +571,15 @@ function normalizeCivitaiVersion(ver) {
       height: Number(img?.height || 0),
       isVideo,
       nsfwLevel: Number(img?.nsfwLevel || 0),
+      meta: rawMeta ? {
+        prompt: String(rawMeta.prompt || '').trim(),
+        negativePrompt: String(rawMeta.negativePrompt || '').trim(),
+        steps: rawMeta.steps ?? '',
+        cfgScale: rawMeta.cfgScale ?? '',
+        sampler: String(rawMeta.sampler || '').trim(),
+        seed: rawMeta.seed ?? '',
+        modelName: String(rawMeta.Model || rawMeta.model || '').trim(),
+      } : null,
     };
     allMedia.push(entry);
     if (!isVideo) staticImgs.push(entry);
@@ -735,4 +745,74 @@ export async function fetchCivitaiModels({
     ? Boolean(data?.metadata?.nextPage) || rawItems.length >= limit
     : Boolean(nextCursor);
   return { items, nextCursor, hasMore };
+}
+
+export async function fetchCivitaiImages({
+  sort = 'Most Reactions',
+  period = 'Month',
+  nsfw = false,
+  modelId = '',
+  modelVersionId = '',
+  cursor = '',
+  limit = 24,
+  sitesConfig = {},
+} = {}) {
+  const headers = { Accept: 'application/json' };
+  const apiKey = String(sitesConfig?.civitaiApiKey || '').trim();
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  const params = new URLSearchParams();
+  params.set('limit', String(limit));
+  params.set('sort', sort || 'Most Reactions');
+  if (period) params.set('period', period);
+  params.set('nsfw', nsfw ? 'X' : 'None');
+  const cleanMid = extractCivitaiModelId(modelId);
+  if (cleanMid) params.set('modelId', String(cleanMid));
+  if (modelVersionId) params.set('modelVersionId', String(modelVersionId));
+  if (cursor) params.set('cursor', String(cursor));
+
+  const data = await smartHttpJson({
+    url: `${CIVITAI_API_BASE}/images?${params.toString()}`,
+    method: 'GET',
+    headers,
+    timeoutMs: 25000,
+  });
+
+  const rawItems = Array.isArray(data?.items) ? data.items : [];
+  const items = rawItems
+    .filter((it) => it?.url && !isCivitaiVideoUrl(it.url, it.type))
+    .map((it) => {
+      const rawMeta = it?.meta && typeof it.meta === 'object' ? it.meta : null;
+      const prompt = String(rawMeta?.prompt || '').trim();
+      const negativePrompt = String(rawMeta?.negativePrompt || '').trim();
+      const reactions = Number(it?.stats?.likeCount || 0)
+        + Number(it?.stats?.heartCount || 0)
+        + Number(it?.stats?.laughCount || 0)
+        + Number(it?.stats?.cryCount || 0);
+      return {
+        source: 'civitai-image',
+        id: String(it.id || ''),
+        thumbUrl: normalizeCivitaiImageUrl(it.url, 450),
+        fullUrl: String(it.url),
+        width: Number(it.width || 768),
+        height: Number(it.height || 1024),
+        username: String(it.username || '未知作者').trim(),
+        reactions,
+        postId: it.postId || '',
+        pageUrl: it.id ? `https://civitai.com/images/${it.id}` : '',
+        hasPrompt: Boolean(prompt),
+        meta: rawMeta ? {
+          prompt,
+          negativePrompt,
+          steps: rawMeta.steps ?? '',
+          cfgScale: rawMeta.cfgScale ?? '',
+          sampler: String(rawMeta.sampler || '').trim(),
+          seed: rawMeta.seed ?? '',
+          modelName: String(rawMeta.Model || rawMeta.model || '').trim(),
+        } : null,
+      };
+    });
+
+  const nextCursor = String(data?.metadata?.nextCursor || '');
+  return { items, nextCursor, hasMore: Boolean(nextCursor) };
 }

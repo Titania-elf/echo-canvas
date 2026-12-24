@@ -38,6 +38,10 @@
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5" fill="currentColor" fill-opacity="0.14"/><polygon points="15.6 8.4 13.5 13.5 8.4 15.6 10.5 10.5 15.6 8.4" fill="currentColor" fill-opacity="0.28"/></svg>
           <span class="sb-label">图站</span>
         </button>
+        <button class="nav-item" data-tab="civitai" title="Civitai">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3L4.5 7.3v9.4L12 21l7.5-4.3V7.3L12 3z" fill="currentColor" fill-opacity="0.15"/><path d="M12 12l7.5-4.7M12 12v9M12 12L4.5 7.3"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>
+          <span class="sb-label">Civitai</span>
+        </button>
         <button class="nav-item" data-tab="gallery" title="画册">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5.5" width="15" height="14" rx="3" fill="currentColor" fill-opacity="0.14"/><path d="M7.5 5.5V4.5A2 2 0 0 1 9.5 2.5h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1"/><circle cx="8.5" cy="10" r="1.3" fill="currentColor" stroke="none"/><path d="M4.5 17.5l4-4 3 2.8 2.4-2.2 4.1 3.4"/></svg>
           <span class="sb-label">画册</span>
@@ -594,7 +598,6 @@
             <div class="site-switcher" role="tablist">
               <button class="site-tab active" data-site="danbooru" role="tab">Danbooru</button>
               <button class="site-tab" data-site="pixiv" role="tab">Pixiv</button>
-              <button class="site-tab" data-site="civitai" role="tab">Civitai</button>
             </div>
             <div class="site-search-wrap">
               <svg class="site-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -627,20 +630,6 @@
             </div>
           </div>
 
-          <div class="civitai-quick-bar no-bar" id="civitai-quick-bar" style="display:none;">
-            <div class="civitai-quick-group" id="civitai-quick-base-group">
-              <button type="button" class="civitai-quick-pill active" data-civ-base="all">全部常用</button>
-              <button type="button" class="civitai-quick-pill" data-civ-base="Anima">Anima</button>
-              <button type="button" class="civitai-quick-pill" data-civ-base="Krea 2">Krea 2</button>
-              <button type="button" class="civitai-quick-pill" data-civ-base="MOSS Image">MOSS</button>
-            </div>
-            <span class="civitai-quick-sep"></span>
-            <div class="civitai-quick-group" id="civitai-quick-type-group">
-              <button type="button" class="civitai-quick-pill active" data-civ-type="lora">LoRA</button>
-              <button type="button" class="civitai-quick-pill" data-civ-type="checkpoint">大模型</button>
-              <button type="button" class="civitai-quick-pill" data-civ-type="all">全部</button>
-            </div>
-          </div>
         </div>
 
         <div class="site-env-banner" id="pixiv-env-hint" style="display:none;">
@@ -649,6 +638,149 @@
         <div class="site-status-bar" id="site-status-bar" style="display:none;"></div>
         <div class="site-gallery-stage" id="site-results-grid"></div>
         <button class="btn-soft full site-load-more" id="btn-site-more" style="display:none;">加载下一页</button>
+      </section>
+
+      <!-- TAB: Civitai 独立模型库与社区图片广场 -->
+      <section class="tab-panel" id="tab-civitai">
+        <div id="civ-browse-view">
+          <div class="site-browser-bar civ-top-bar">
+            <div class="site-top-row">
+              <div class="segmented compact-seg" id="civ-channel-seg" role="tablist">
+                <button class="seg-btn active" type="button" data-civ-channel="models">模型库</button>
+                <button class="seg-btn" type="button" data-civ-channel="images">图片广场</button>
+              </div>
+              <div class="site-search-wrap">
+                <svg class="site-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input type="search" id="input-civ-query" enterkeyhint="search" class="site-search-input" placeholder="搜模型关键词，或粘贴 Civitai 链接 / ID" autocomplete="off" />
+                <button class="site-search-clear" id="btn-civ-clear" type="button" title="清空" style="display:none;">✕</button>
+              </div>
+            </div>
+
+            <div class="civ-filter-strip no-bar" id="civ-models-filters">
+              <div class="civitai-quick-group" id="civ-base-group">
+                <button type="button" class="civitai-quick-pill active" data-civ-base="all">全部常用</button>
+                <button type="button" class="civitai-quick-pill" data-civ-base="Anima">Anima</button>
+                <button type="button" class="civitai-quick-pill" data-civ-base="Krea 2">Krea 2</button>
+                <button type="button" class="civitai-quick-pill" data-civ-base="MOSS Image">MOSS</button>
+              </div>
+              <span class="civitai-quick-sep"></span>
+              <div class="civitai-quick-group" id="civ-type-group">
+                <button type="button" class="civitai-quick-pill active" data-civ-type="lora">LoRA</button>
+                <button type="button" class="civitai-quick-pill" data-civ-type="checkpoint">大模型</button>
+                <button type="button" class="civitai-quick-pill" data-civ-type="all">全部</button>
+              </div>
+              <span class="civitai-quick-sep"></span>
+              <select id="civ-tag-select" class="civ-mini-select" aria-label="用途标签">
+                <option value="">全部用途</option>
+                <option value="style">画风</option>
+                <option value="character">角色</option>
+                <option value="clothing">服装</option>
+                <option value="pose">姿势</option>
+                <option value="concept">概念</option>
+                <option value="background">场景</option>
+              </select>
+              <select id="civ-model-sort" class="civ-mini-select" aria-label="排序">
+                <option value="Highest Rated">最热门</option>
+                <option value="Most Downloaded">最多下载</option>
+                <option value="Newest">最新发布</option>
+              </select>
+              <select id="civ-period-select" class="civ-mini-select" aria-label="时间范围">
+                <option value="Month">本月</option>
+                <option value="Week">本周</option>
+                <option value="Year">今年</option>
+                <option value="AllTime">全部时间</option>
+              </select>
+              <button type="button" class="civitai-quick-pill" id="btn-civ-nsfw">NSFW</button>
+            </div>
+
+            <div class="civ-filter-strip no-bar" id="civ-images-filters" style="display:none;">
+              <select id="civ-image-sort" class="civ-mini-select" aria-label="图片排序">
+                <option value="Most Reactions">最热门</option>
+                <option value="Most Comments">最多讨论</option>
+                <option value="Newest">最新发布</option>
+              </select>
+              <select id="civ-img-period-select" class="civ-mini-select" aria-label="时间范围">
+                <option value="Month">本月</option>
+                <option value="Week">本周</option>
+                <option value="Year">今年</option>
+                <option value="AllTime">全部时间</option>
+              </select>
+              <button type="button" class="civitai-quick-pill" id="btn-civ-only-prompt">仅看带提示词</button>
+              <button type="button" class="civitai-quick-pill" id="btn-civ-img-nsfw">NSFW</button>
+            </div>
+          </div>
+
+          <div class="site-status-bar" id="civ-status-bar" style="display:none;"></div>
+          <div class="site-gallery-stage" id="civ-results-grid"></div>
+          <button class="btn-soft full site-load-more" id="btn-civ-more" style="display:none;">加载下一页</button>
+        </div>
+
+        <!-- 页内二级详情页 -->
+        <div class="civ-detail-page" id="civ-detail-view" style="display:none;">
+          <div class="civ-detail-topbar">
+            <button type="button" class="btn-soft sm" id="btn-civ-detail-back">← 返回列表</button>
+            <h3 class="civ-detail-heading" id="civ-detail-title">模型详情</h3>
+            <button type="button" class="btn-soft sm" id="btn-civ-detail-copy-url">复制链接</button>
+          </div>
+
+          <!-- 模型详情主体 -->
+          <div class="civ-detail-content" id="civ-detail-model-body">
+            <div class="civ-gallery-stage">
+              <div class="civ-gallery-track no-bar" id="civ-gallery-track"></div>
+              <button type="button" class="civ-slide-nav prev" id="btn-civ-slide-prev" aria-label="上一张">‹</button>
+              <button type="button" class="civ-slide-nav next" id="btn-civ-slide-next" aria-label="下一张">›</button>
+              <span class="civ-gallery-counter" id="civ-gallery-counter">1 / 1</span>
+            </div>
+            <div class="civitai-thumb-strip no-bar" id="civ-detail-thumbs" style="display:none;"></div>
+            <div id="civ-slide-meta-box" style="display:none;"></div>
+
+            <div class="civ-info-card">
+              <div class="viewer-meta" id="civ-model-meta"></div>
+              <div class="civitai-field-row">
+                <label class="civitai-field-label" for="civ-version-select">模型版本</label>
+                <select id="civ-version-select" class="civitai-select"></select>
+              </div>
+              <div class="civitai-triggers-section">
+                <div class="civitai-triggers-head">
+                  <span class="civitai-field-label">触发词</span>
+                  <div class="civitai-trigger-actions">
+                    <button type="button" class="btn-soft sm" id="btn-civ-copy-triggers">复制</button>
+                    <button type="button" class="btn-soft sm" id="btn-civ-use-triggers">填入创作页</button>
+                  </div>
+                </div>
+                <div class="tag-cloud" id="civ-model-triggers"></div>
+              </div>
+              <div class="civitai-field-row" id="civ-model-tags-row" style="display:none;">
+                <span class="civitai-field-label">模型标签（点选可筛同类）</span>
+                <div class="tag-cloud" id="civ-model-tags"></div>
+              </div>
+              <div class="civitai-field-row">
+                <label class="civitai-field-label" for="civ-folder-select">电脑保存目录</label>
+                <select id="civ-folder-select" class="civitai-select">
+                  <option value="">按 LoRA Manager 默认路径自动归类</option>
+                </select>
+              </div>
+              <button type="button" class="btn-primary full" id="btn-civ-download-pc">一键下载到电脑</button>
+            </div>
+          </div>
+
+          <!-- 社区图片详情主体 -->
+          <div class="civ-detail-content" id="civ-detail-image-body" style="display:none;">
+            <div class="civ-img-hero-box">
+              <img id="civ-img-detail-preview" alt="社区作品原图" />
+            </div>
+            <div class="civ-info-card">
+              <div class="viewer-meta" id="civ-img-detail-meta"></div>
+              <div id="civ-img-detail-prompt"></div>
+              <button type="button" class="btn-soft full" id="btn-civ-img-to-workshop">送去提示词工坊反推融合</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 全屏原图灯箱 -->
+        <div class="civ-lightbox" id="civ-lightbox" style="display:none;">
+          <img id="civ-lightbox-img" alt="全屏原图" />
+        </div>
       </section>
 
       <!-- TAB 4: 本地画册 -->

@@ -1,4 +1,5 @@
 import { db, DEFAULT_SETTINGS } from './db.js';
+import { createCivitaiController } from './civitai-view.js';
 import { unlockAudio, playNotificationSound } from './sound.js';
 import { compressImageFile, compressImageDataUrl, convertImageForShare, saveImageToSystemGallery, isNativeAndroid, hasNativeHttp, shareImageToDiscordWebhook, shareImagesToDiscordWebhook, shareImageViaSystem, shareImagesViaSystem, formatDiscordPromptBlock, consumePendingShare, onIncomingShare, readClipboardText, smartHttpJson } from './native-bridge.js';
 import {
@@ -206,7 +207,8 @@ function applyTheme(theme) {
     : '<circle cx="12" cy="12" r="4.5" fill="currentColor" fill-opacity="0.22"></circle><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"></path>';
 }
 
-const PAGE_TITLES = { studio: '创作', workshop: '提示词工坊', ocs: 'OC 档案', sites: '图站', gallery: '画册', data: '数据管理' };
+const PAGE_TITLES = { studio: '创作', workshop: '提示词工坊', ocs: 'OC 档案', sites: '图站', civitai: 'Civitai', gallery: '画册', data: '数据管理' };
+let civitaiController = null;
 function isMobileViewport() { return window.innerWidth <= 820; }
 function closeMobileSidebar() {
   $('app-sidebar')?.classList.remove('mobile-open');
@@ -299,6 +301,34 @@ function switchTab(tabName, { preserveSitePickMode = false } = {}) {
     if (!state.siteLoadedOnce) loadSitePosts(true);
   }
   if (tabName === 'workshop') { renderWorkshopSelectors(); renderWorkshopMessages(); }
+  if (tabName === 'civitai') {
+    if (!civitaiController) {
+      civitaiController = createCivitaiController({
+        getState: () => state,
+        showToast,
+        copyText: (text) => copyPromptText(text),
+        sendPromptToStudio: (prompt, negPrompt = '') => {
+          const sceneInput = $('input-scene-tags');
+          if (sceneInput && prompt) {
+            const cur = sceneInput.value.trim();
+            sceneInput.value = cur ? `${cur}, ${prompt}` : prompt;
+          }
+          if (negPrompt && $('input-neg-prompt')) {
+            $('input-neg-prompt').value = negPrompt;
+          }
+          switchTab('studio');
+          showToast('已将提示词填入创作页');
+        },
+        sendImageToWorkshop: (dataUrl, label) => {
+          setWorkshopReferenceImage(dataUrl, label);
+          switchTab('workshop');
+          showToast('已选入提示词工坊，点「反推并融合」即可');
+        },
+        escapeHtml,
+      });
+    }
+    civitaiController.onEnterTab();
+  }
   if (tabName === 'data') renderDataManagement();
 }
 
@@ -792,7 +822,7 @@ function getActiveFilterSummary() {
 }
 
 function updateSiteTabUI() {
-  if (state.activeSite === 'pinterest') state.activeSite = 'danbooru';
+  if (state.activeSite === 'pinterest' || state.activeSite === 'civitai') state.activeSite = 'danbooru';
   document.querySelectorAll('.site-switcher .site-tab').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.site === state.activeSite);
   });
