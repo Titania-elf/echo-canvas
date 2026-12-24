@@ -7141,10 +7141,32 @@ function bindEvents() {
       btn.textContent = oldText;
     }
   });
-  $('btn-result-copy-prompt')?.addEventListener('click', (e) => {
+  $('btn-result-delete')?.addEventListener('click', async (e) => {
     e.stopPropagation();
     if (!state.lastResult) return;
-    copyPromptText(state.lastResult.positivePrompt || state.lastResult.scenePrompt || '');
+    const targetId = state.lastResult.id;
+    try {
+      if (targetId) {
+        await db.deleteGalleryItem(targetId);
+        state.gallery = state.gallery.filter((a) => a.id !== targetId);
+        removeGalleryCardsByIds([targetId]);
+      }
+      state.lastResult = null;
+      state.lastFirstPassDataUrl = '';
+      const imgEl = $('result-img');
+      if (imgEl) {
+        imgEl.style.display = 'none';
+        imgEl.removeAttribute('src');
+      }
+      if ($('stage-top-actions')) $('stage-top-actions').style.display = 'none';
+      if ($('btn-result-compare')) $('btn-result-compare').style.display = 'none';
+      if ($('result-meta-badge')) $('result-meta-badge').style.display = 'none';
+      if ($('btn-result-again')) $('btn-result-again').style.display = 'none';
+      if ($('stage-empty')) $('stage-empty').style.display = '';
+      showToast('已删除当前成图并从画册移除');
+    } catch (err) {
+      showToast(err?.message || '删除失败');
+    }
   });
 
   $('btn-result-save').addEventListener('click', async () => {

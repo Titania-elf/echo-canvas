@@ -3472,6 +3472,14 @@ button {
 [data-theme="dark"] .stage-action-icon:hover {
   background: linear-gradient(145deg, rgba(255, 255, 255, 0.36), rgba(255, 255, 255, 0.16));
 }
+.stage-action-icon.stage-action-danger:hover {
+  color: #dc2626;
+  background: linear-gradient(145deg, rgba(254, 226, 226, 0.82), rgba(254, 202, 202, 0.45));
+}
+[data-theme="dark"] .stage-action-icon.stage-action-danger:hover {
+  color: #fca5a5;
+  background: linear-gradient(145deg, rgba(220, 38, 38, 0.38), rgba(185, 28, 28, 0.2));
+}
 
 .viewer-prompt-box {
   display: flex;

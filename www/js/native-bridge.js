@@ -121,10 +121,30 @@ export function detectMediaMime(bytes, headerContentType = '', url = '') {
   return cleanHeader || 'application/octet-stream';
 }
 
+function makeAbortError(msg = '已停止生成') {
+  const err = new Error(msg);
+  err.name = 'AbortError';
+  return err;
+}
+
 /**
- * 发起 JSON 请求（自动适配安卓原生通道与浏览器通道）
+ * 获取支持真正流式传输与 AbortSignal 中断的 WebView 原生 fetch
+ * CapacitorHttp 开启全局拦截时会把原始 fetch 保留在 window.CapacitorWebFetch
  */
-export async function smartHttpJson({ url, method = 'GET', headers = {}, body = undefined, timeoutMs = 60000 }) {
+export function getStreamingFetch() {
+  if (typeof window !== 'undefined' && typeof window.CapacitorWebFetch === 'function') {
+    return window.CapacitorWebFetch.bind(window);
+  }
+  return fetch.bind(globalThis);
+}
+
+/**
+ * 发起 JSON 请求（自动适配安卓原生通道与浏览器通道，支持外部 AbortSignal）
+ */
+export async function smartHttpJson({ url, method = 'GET', headers = {}, body = undefined, timeoutMs = 60000, signal = null }) {
+  if (signal?.aborted) {
+    throw makeAbortError();
+  }
   const capHttp = getCapHttp();
   if (capHttp) {
     const options = {
@@ -141,7 +161,22 @@ export async function smartHttpJson({ url, method = 'GET', headers = {}, body = 
         options.headers['Content-Type'] = 'application/json';
       }
     }
-    const res = await capHttp.request(options);
+    let onAbort = null;
+    const reqPromise = capHttp.request(options);
+    const res = signal
+      ? await Promise.race([
+          reqPromise,
+          new Promise((_, reject) => {
+            onAbort = () => reject(makeAbortError());
+            signal.addEventListener('abort', onAbort, { once: true });
+          }),
+        ]).finally(() => {
+          if (onAbort) signal.removeEventListener('abort', onAbort);
+        })
+      : await reqPromise;
+    if (signal?.aborted) {
+      throw makeAbortError();
+    }
     if (res.status < 200 || res.status >= 300) {
       const detail = typeof res.data === 'string' ? res.data : JSON.stringify(res.data || {});
       throw new Error(`请求失败 (${res.status})：${detail.slice(0, 220)}`);
@@ -158,6 +193,10 @@ export async function smartHttpJson({ url, method = 'GET', headers = {}, body = 
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
   try {
     const fetchInit = {
       method,
@@ -182,6 +221,7 @@ export async function smartHttpJson({ url, method = 'GET', headers = {}, body = 
     }
   } finally {
     clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
   }
 }
 

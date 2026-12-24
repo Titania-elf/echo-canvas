@@ -1,4 +1,4 @@
-import { smartHttpJson } from './native-bridge.js';
+import { smartHttpJson, getStreamingFetch } from './native-bridge.js';
 
 function normalizeApiBase(rawUrl) {
   let base = (rawUrl || '').trim().replace(/\/+$/, '');
@@ -187,6 +187,18 @@ async function readSseResponse(res, onDataObj, signal) {
   const reader = res.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
+  const onAbortRead = () => {
+    try { reader.cancel().catch(() => {}); } catch (_) {}
+  };
+  if (signal) {
+    if (signal.aborted) {
+      onAbortRead();
+      const abortErr = new Error('已停止生成');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    signal.addEventListener('abort', onAbortRead, { once: true });
+  }
   try {
     while (true) {
       if (signal?.aborted) {
@@ -196,6 +208,11 @@ async function readSseResponse(res, onDataObj, signal) {
         throw abortErr;
       }
       const { value, done } = await reader.read();
+      if (signal?.aborted) {
+        const abortErr = new Error('已停止生成');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split(/\r?\n/);
@@ -225,6 +242,7 @@ async function readSseResponse(res, onDataObj, signal) {
       }
     }
   } finally {
+    if (signal) signal.removeEventListener('abort', onAbortRead);
     try { reader.releaseLock(); } catch (_) {}
   }
 }
@@ -449,9 +467,18 @@ export async function chatWithAI({ visionConfig, messages = [], systemPrompt = '
   let rawContent = '';
   let receivedAnyChunk = false;
 
+  const streamFetch = getStreamingFetch();
+  const throwIfAborted = () => {
+    if (signal?.aborted) {
+      const abortErr = new Error('已停止生成');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+  };
+
   const emitProgress = (isFinal = false) => {
     const parsed = splitInlineThinkTags(rawContent, explicitReasoning, isFinal);
-    if (typeof onUpdate === 'function') {
+    if (!signal?.aborted && typeof onUpdate === 'function') {
       onUpdate({ text: parsed.text, reasoning: parsed.reasoning, isFinal });
     }
     return parsed;
@@ -465,7 +492,8 @@ export async function chatWithAI({ visionConfig, messages = [], systemPrompt = '
     if (systemPrompt && systemPrompt.trim()) {
       body.systemInstruction = { parts: [{ text: systemPrompt.trim() }] };
     }
-    const res = await fetch(url, {
+    throwIfAborted();
+    const res = await streamFetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -511,6 +539,7 @@ export async function chatWithAI({ visionConfig, messages = [], systemPrompt = '
           messages: apiMessages,
         },
         timeoutMs: 300000,
+        signal,
       });
       const parsed = extractOpenAiMessageParts(data?.choices?.[0]?.message);
       explicitReasoning = parsed.reasoning;
@@ -534,6 +563,7 @@ export async function chatWithAI({ visionConfig, messages = [], systemPrompt = '
         },
         body,
         timeoutMs: 300000,
+        signal,
       });
       const parsed = extractGeminiParts(data?.candidates?.[0]?.content?.parts);
       explicitReasoning = parsed.reasoning;
@@ -544,7 +574,8 @@ export async function chatWithAI({ visionConfig, messages = [], systemPrompt = '
 
   let result;
   try {
-    const res = await fetch(`${base}/chat/completions`, {
+    throwIfAborted();
+    const res = await streamFetch(${base}/chat/completions, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
