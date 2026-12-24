@@ -1799,3 +1799,67 @@ export async function saveLoraManagerRecipe(serverUrl, {
   }
   return res;
 }
+
+/**
+ * 查询电脑端 LoRA Manager 是否已下载指定 Civitai 版本
+ */
+export async function checkComfyLoraDownloaded(serverUrl, modelVersionId) {
+  const host = normalizeHost(serverUrl);
+  if (!host || !modelVersionId) return false;
+  try {
+    const res = await smartHttpJson({
+      url: `${host}/api/lm/model-version-download-status?modelType=lora&modelVersionId=${encodeURIComponent(modelVersionId)}`,
+      method: 'GET',
+      timeoutMs: 4500,
+    });
+    return Boolean(res?.hasBeenDownloaded);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 通知电脑端 LoRA Manager 直接从 Civitai 下载指定 LoRA 到电脑目录
+ */
+export async function downloadCivitaiLoraToComfy(serverUrl, {
+  modelId,
+  modelVersionId,
+  relativePath = '',
+  useDefaultPaths = true,
+} = {}) {
+  const host = normalizeHost(serverUrl);
+  if (!host) throw new Error('请先在「接口配置 → ComfyUI」填写电脑端地址');
+  if (!modelId && !modelVersionId) throw new Error('缺少模型或版本 ID');
+
+  const payload = {
+    model_id: Number(modelId) || undefined,
+    model_version_id: Number(modelVersionId) || undefined,
+    use_default_paths: Boolean(useDefaultPaths && !relativePath),
+  };
+  if (relativePath) {
+    payload.relative_path = String(relativePath).trim();
+  }
+
+  try {
+    const res = await smartHttpJson({
+      url: `${host}/api/lm/download-model`,
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+      timeoutMs: 300000,
+    });
+    if (res && res.success === false) {
+      throw new Error(String(res.error || '电脑端下载失败，请检查 LoRA Manager 日志'));
+    }
+    return res;
+  } catch (err) {
+    const msg = String(err?.message || '');
+    if (msg.includes('401') || /early access/i.test(msg)) {
+      throw new Error('该 LoRA 为 Civitai 早鸟/需登录解锁内容，请确认电脑端 LoRA Manager 已配置 API Key 或先解锁');
+    }
+    if (msg.includes('429') || /rate.?limit/i.test(msg)) {
+      throw new Error('Civitai 下载请求过于频繁，请稍后再试');
+    }
+    throw err;
+  }
+}

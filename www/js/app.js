@@ -25,6 +25,8 @@ import {
   fetchComfyRecipeFolders,
   fetchLoraManagerRecipes,
   saveLoraManagerRecipe,
+  checkComfyLoraDownloaded,
+  downloadCivitaiLoraToComfy,
   normalizeComfyApiWorkflow,
   inspectComfyWorkflowStages,
   normalizeFolderPath,
@@ -43,6 +45,7 @@ import {
   resolvePinterestBoardInput,
   extractPinterestShortUrl,
   fetchPinterestBoardPins,
+  fetchCivitaiModels,
   extractPinterestPinUrl,
   resolvePinterestPinImage,
 } from './sites.js';
@@ -116,7 +119,16 @@ const state = {
   siteLoadedOnce: false,
   siteLoading: false,
   viewingSiteItem: null,
-  pinterestBoards: [],
+  civitaiSort: 'Highest Rated',
+  civitaiPeriod: 'Month',
+  civitaiBaseModel: 'all',
+  civitaiNsfw: false,
+  civitaiNextCursor: '',
+  civitaiHasMore: false,
+  civitaiDownloadedIds: new Set(),
+  viewingCivitaiModel: null,
+  viewingCivitaiVersionIdx: 0,
+  civitaiDownloading: false,  pinterestBoards: [],
   activePinterestBoardId: 'all',
   shareAutoGenerate: false,
   incomingShareImgDataUrl: '',
@@ -730,10 +742,16 @@ const PIXIV_SEARCH_SORT_OPTIONS = [
   { id: 'date_d', label: '最新优先' },
   { id: 'popular_d', label: '热度优先' },
 ];
+const CIVITAI_SORT_OPTIONS = [
+  { id: 'Highest Rated', label: '最热门' },
+  { id: 'Most Downloaded', label: '最多下载' },
+  { id: 'Newest', label: '最新发布' },
+];
 
 function getSiteSortContext() {
   const query = $('input-site-query')?.value.trim() || '';
   if (state.activeSite === 'danbooru') return { options: DANBOORU_SORT_OPTIONS, current: state.danbooruSort, kind: 'danbooru' };
+  if (state.activeSite === 'civitai') return { options: CIVITAI_SORT_OPTIONS, current: state.civitaiSort, kind: 'civitai' };
   if (state.activeSite === 'pinterest') {
     const opts = [
       { id: 'all', label: state.pinterestBoards.length ? '全部画板' : '未添加画板' },
@@ -749,6 +767,13 @@ function getSiteSortContext() {
 
 function getActiveFilterSummary() {
   const parts = [];
+  if (state.activeSite === 'civitai') {
+    if (state.civitaiBaseModel && state.civitaiBaseModel !== 'all') parts.push(state.civitaiBaseModel);
+    const periodMap = { Week: '本周', Month: '本月', Year: '今年', AllTime: '全部时间' };
+    if (state.civitaiPeriod && state.civitaiPeriod !== 'Month') parts.push(periodMap[state.civitaiPeriod] || state.civitaiPeriod);
+    if (state.civitaiNsfw) parts.push('含 NSFW');
+    return parts;
+  }
   const orientMap = { portrait: '竖图', landscape: '横图', square: '方图' };
   if (state.siteOrientation !== 'all') parts.push(orientMap[state.siteOrientation]);
   const rating = state.activeSite === 'danbooru' ? state.danbooruRating : state.pixivRating;
@@ -764,13 +789,16 @@ function updateSiteTabUI() {
   });
   const isDan = state.activeSite === 'danbooru';
   const isPin = state.activeSite === 'pinterest';
+  const isCiv = state.activeSite === 'civitai';
   const input = $('input-site-query');
   if (input) {
     input.placeholder = isDan
       ? '搜标签，如 scenery sunset'
       : isPin
         ? '筛选已订阅画板，或直接粘贴画板链接 / pin.it 短链添加'
-        : '搜关键词，或直接贴作品 PID / 链接';
+        : isCiv
+          ? '搜 LoRA 关键词，或直接粘贴 Civitai 模型链接 / ID'
+          : '搜关键词，或直接贴作品 PID / 链接';
   }
   const clearBtn = $('btn-site-clear');
   if (clearBtn && input) clearBtn.style.display = input.value.trim() ? 'grid' : 'none';
@@ -799,7 +827,7 @@ function updateSiteTabUI() {
     if (isPin && !isNativeAndroid()) {
       envHint.textContent = 'Pinterest 公开画板在浏览器网页预览受跨域限制，在安卓 APP 内可直接原生加载瀑布流。';
       envHint.style.display = 'block';
-    } else if (!isDan && !isPin && !isNativeAndroid() && !state.settings.sites?.pixivApiProxy) {
+    } else if (!isDan && !isPin && !isCiv && !isNativeAndroid() && !state.settings.sites?.pixivApiProxy) {
       envHint.textContent = 'P站接口在浏览器网页端受跨域限制，在安卓 APP 内可直接原生浏览榜单与原图。';
       envHint.style.display = 'block';
     } else {
@@ -819,6 +847,7 @@ function renderSiteSortMenu() {
     btn.addEventListener('click', () => {
       const val = btn.dataset.sortId;
       if (ctx.kind === 'danbooru') state.danbooruSort = val;
+      else if (ctx.kind === 'civitai') state.civitaiSort = val;
       else if (ctx.kind === 'pinterest') state.activePinterestBoardId = val;
       else if (ctx.kind === 'pixiv-search') state.pixivSearchSort = val;
       else state.pixivRankMode = val;
@@ -834,6 +863,12 @@ function renderSiteSortMenu() {
 function syncFilterSheetControls() {
   const d = state.siteDraftFilter;
   if (!d) return;
+  if (state.activeSite === 'civitai') {
+    $('sf-civitai-base-group')?.querySelectorAll('.sf-opt').forEach((b) => b.classList.toggle('active', b.dataset.val === d.civitaiBaseModel));
+    $('sf-civitai-period-group')?.querySelectorAll('.sf-opt').forEach((b) => b.classList.toggle('active', b.dataset.val === d.civitaiPeriod));
+    $('sf-civitai-nsfw-group')?.querySelectorAll('.sf-opt').forEach((b) => b.classList.toggle('active', b.dataset.val === String(Boolean(d.civitaiNsfw))));
+    return;
+  }
   $('sf-orientation-group').querySelectorAll('.sf-opt').forEach((b) => b.classList.toggle('active', b.dataset.val === d.orientation));
   $('sf-rating-group').querySelectorAll('.sf-opt').forEach((b) => b.classList.toggle('active', b.dataset.val === d.rating));
   $('sf-score-group').querySelectorAll('.sf-opt').forEach((b) => b.classList.toggle('active', Number(b.dataset.val) === Number(d.minScore)));
@@ -841,7 +876,20 @@ function syncFilterSheetControls() {
 }
 
 function openSiteFilterSheet() {
+  const isCiv = state.activeSite === 'civitai';
   const isDan = state.activeSite === 'danbooru';
+  if ($('sf-art-body')) $('sf-art-body').style.display = isCiv ? 'none' : '';
+  if ($('sf-civitai-body')) $('sf-civitai-body').style.display = isCiv ? '' : 'none';
+  if (isCiv) {
+    state.siteDraftFilter = {
+      civitaiBaseModel: state.civitaiBaseModel || 'all',
+      civitaiPeriod: state.civitaiPeriod || 'Month',
+      civitaiNsfw: Boolean(state.civitaiNsfw),
+    };
+    syncFilterSheetControls();
+    $('modal-site-filter').style.display = 'flex';
+    return;
+  }
   state.siteDraftFilter = {
     orientation: state.siteOrientation,
     rating: isDan ? state.danbooruRating : state.pixivRating,
@@ -869,7 +917,7 @@ async function loadSitePosts(reset = true) {
   renderWorkshopSelectors();
   renderWorkshopMessages();
   let query = $('input-site-query').value.trim();
-  const siteTitle = state.activeSite === 'danbooru' ? 'Danbooru' : state.activeSite === 'pinterest' ? 'Pinterest' : 'Pixiv';
+  const siteTitle = state.activeSite === 'danbooru' ? 'Danbooru' : state.activeSite === 'pinterest' ? 'Pinterest' : state.activeSite === 'civitai' ? 'Civitai' : 'Pixiv';
 
   if (state.activeSite === 'pinterest' && query && (query.includes('pinterest.') || query.includes('pin.it/') || query.includes('/'))) {
     const isShort = Boolean(extractPinterestShortUrl(query));
@@ -905,8 +953,10 @@ async function loadSitePosts(reset = true) {
 
   if (reset) {
     state.sitePage = 1;
+    state.civitaiNextCursor = '';
+    state.civitaiHasMore = false;
     state.siteItems = [];
-    $('site-results-grid').innerHTML = `<div class="empty-state">正在连接 ${siteTitle} 拉取图集...</div>`;
+    $('site-results-grid').innerHTML = `<div class="empty-state">正在连接 ${siteTitle} 拉取${state.activeSite === 'civitai' ? ' LoRA 列表' : '图集'}...</div>`;
     $('btn-site-more').style.display = 'none';
   } else {
     $('btn-site-more').textContent = '加载中...';
@@ -938,6 +988,21 @@ async function loadSitePosts(reset = true) {
         ? `未拉到图：${issueBoards.map((b) => b.label).join('、')}（可能为私密画板或链接失效）`
         : '';
       if (reset && state._pinBoardWarning) showToast(state._pinBoardWarning, 4200);
+    } else if (state.activeSite === 'civitai') {
+      const civRes = await fetchCivitaiModels({
+        query,
+        sort: state.civitaiSort,
+        period: state.civitaiPeriod,
+        baseModel: state.civitaiBaseModel,
+        nsfw: state.civitaiNsfw,
+        page: state.sitePage,
+        cursor: reset ? '' : state.civitaiNextCursor,
+        limit: 20,
+        sitesConfig: state.settings.sites,
+      });
+      items = civRes.items || [];
+      state.civitaiNextCursor = civRes.nextCursor || '';
+      state.civitaiHasMore = Boolean(civRes.hasMore);
     } else {
       items = await fetchPixivArtworks({
         rankMode: state.pixivRankMode,
@@ -960,8 +1025,12 @@ async function loadSitePosts(reset = true) {
     bar.style.display = 'block';
     const filterParts = state.activeSite === 'pinterest' ? [] : getActiveFilterSummary();
     const pinWarn = state.activeSite === 'pinterest' && state._pinBoardWarning ? ` · ${state._pinBoardWarning}` : '';
-    bar.textContent = `${siteTitle} · ${state.siteItems.length} 幅作品${filterParts.length ? ` · ${filterParts.join(' / ')}` : ''}${pinWarn}`;
-    $('btn-site-more').style.display = state.activeSite !== 'pinterest' && items.length >= 8 ? 'block' : 'none';
+    const unitLabel = state.activeSite === 'civitai' ? '个 LoRA' : '幅作品';
+    bar.textContent = `${siteTitle} · ${state.siteItems.length} ${unitLabel}${filterParts.length ? ` · ${filterParts.join(' / ')}` : ''}${pinWarn}`;
+    const canLoadMore = state.activeSite === 'civitai'
+      ? state.civitaiHasMore
+      : (state.activeSite !== 'pinterest' && items.length >= 8);
+    $('btn-site-more').style.display = canLoadMore ? 'block' : 'none';
     $('btn-site-more').textContent = '加载下一页';
   } catch (err) {
     if (reset) {
@@ -982,7 +1051,46 @@ function getMasonryColumnCount() {
   return 2;
 }
 
+function formatCompactCount(n) {
+  const num = Number(n || 0);
+  if (num >= 10000) return `${(num / 10000).toFixed(1)}w`;
+  if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
+  return String(num);
+}
+
+function formatCivitaiSizeKB(kb) {
+  const val = Number(kb || 0);
+  if (!val) return '';
+  if (val >= 1024 * 1024) return `${(val / (1024 * 1024)).toFixed(2)} GB`;
+  if (val >= 1024) return `${(val / 1024).toFixed(1)} MB`;
+  return `${Math.round(val)} KB`;
+}
+
 function buildSiteCardHtml(item, idx, isCompact) {
+  if (item.source === 'civitai') {
+    let ratioStyle = '';
+    if (!isCompact) {
+      const rawRatio = item.width && item.height ? item.width / item.height : 0.74;
+      const clamped = Math.max(0.55, Math.min(1.6, rawRatio));
+      ratioStyle = `style="aspect-ratio:${clamped.toFixed(3)}"`;
+    }
+    const isOwned = (item.versions || []).some((v) => state.civitaiDownloadedIds.has(v.id));
+    const dlText = item.downloadCount > 0 ? `↓ ${formatCompactCount(item.downloadCount)}` : '';
+    const mediaHtml = item.isVideoCover
+      ? `<video src="${escapeHtml(item.thumbUrl)}" muted loop playsinline autoplay preload="metadata" style="width:100%;height:100%;object-fit:cover;display:block;"></video>`
+      : `<img src="${escapeHtml(item.thumbUrl)}" alt="${escapeHtml(item.title)}" loading="lazy" />`;
+    return `<div class="site-art-card civitai-card" data-site-idx="${idx}" ${ratioStyle}>
+      ${mediaHtml}
+      ${isOwned ? '<span class="civitai-dl-badge">已下载</span>' : ''}
+      <div class="civitai-card-overlay">
+        <div class="civitai-card-title">${escapeHtml(item.title)}</div>
+        <div class="civitai-card-sub">
+          <span class="civitai-base-pill">${escapeHtml(item.baseModel || 'LoRA')}</span>
+          <span>${escapeHtml(dlText)}</span>
+        </div>
+      </div>
+    </div>`;
+  }
   const imgSrc = item.source === 'pixiv'
     ? (state.pixivThumbCache.get(item.thumbUrl) || resolvePixivImageUrl(item.thumbUrl, state.settings.sites))
     : item.thumbUrl;
@@ -1073,6 +1181,7 @@ function renderSiteResults() {
         pickSiteItemForWorkshop(item, pickBtn);
         return;
       }
+      if (item.source === 'civitai') { openCivitaiDetailModal(item); return; }
       openSiteDetailModal(item);
     });
   });
@@ -1095,6 +1204,128 @@ function renderSiteResults() {
     });
   }
 }
+function renderCivitaiMediaPreview(mediaItem) {
+  const box = $('civitai-detail-media');
+  if (!box) return;
+  if (!mediaItem || !mediaItem.url) {
+    box.innerHTML = '<div class="empty-state">暂无示例图</div>';
+    return;
+  }
+  if (mediaItem.isVideo) {
+    box.innerHTML = `<video src="${escapeHtml(mediaItem.fullUrl || mediaItem.url)}" controls muted loop playsinline autoplay></video>`;
+  } else {
+    box.innerHTML = `<img id="civitai-detail-img" src="${escapeHtml(mediaItem.fullUrl || mediaItem.url)}" alt="LoRA 示例图" />`;
+  }
+}
+
+async function renderCivitaiDetailVersion(model, verIdx = 0) {
+  const versions = Array.isArray(model?.versions) ? model.versions : [];
+  const ver = versions[verIdx] || versions[0] || null;
+  state.viewingCivitaiVersionIdx = ver ? versions.indexOf(ver) : 0;
+
+  const imgs = ver?.images || [];
+  renderCivitaiMediaPreview(imgs[0] || null);
+
+  const thumbsEl = $('civitai-detail-thumbs');
+  if (thumbsEl) {
+    if (imgs.length > 1) {
+      thumbsEl.style.display = 'flex';
+      thumbsEl.innerHTML = imgs.slice(0, 10).map((im, i) => `
+        <button type="button" class="civitai-thumb-btn ${i === 0 ? 'active' : ''}" data-civitai-thumb="${i}">
+          ${im.isVideo ? '<span style="font-size:11px;display:grid;place-items:center;height:100%;">▶</span>' : `<img src="${escapeHtml(im.thumbUrl || im.url)}" alt="" loading="lazy" />`}
+        </button>
+      `).join('');
+      thumbsEl.querySelectorAll('.civitai-thumb-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const i = Number(btn.dataset.civitaiThumb || 0);
+          thumbsEl.querySelectorAll('.civitai-thumb-btn').forEach((b) => b.classList.toggle('active', b === btn));
+          renderCivitaiMediaPreview(imgs[i]);
+        });
+      });
+    } else {
+      thumbsEl.style.display = 'none';
+      thumbsEl.innerHTML = '';
+    }
+  }
+
+  const isOwned = Boolean(ver?.id && state.civitaiDownloadedIds.has(ver.id));
+  const sizeLabel = formatCivitaiSizeKB(ver?.fileSizeKB);
+  const metaEl = $('civitai-detail-meta');
+  if (metaEl) {
+    metaEl.innerHTML = [
+      ver?.baseModel ? `<span class="meta-tag">${escapeHtml(ver.baseModel)}</span>` : '',
+      `<span class="meta-tag">作者：${escapeHtml(model.artist || '未知')}</span>`,
+      model.downloadCount ? `<span class="meta-tag">下载 ${formatCompactCount(model.downloadCount)}</span>` : '',
+      sizeLabel ? `<span class="meta-tag">${escapeHtml(sizeLabel)}</span>` : '',
+      isOwned ? `<span class="meta-tag civitai-owned">✓ 已在电脑中</span>` : '',
+    ].filter(Boolean).join('');
+  }
+
+  const triggers = ver?.trainedWords || [];
+  const trigEl = $('civitai-detail-triggers');
+  if (trigEl) {
+    trigEl.innerHTML = triggers.length
+      ? triggers.map((t) => `<span class="tag-chip">${escapeHtml(t)}</span>`).join('')
+      : '<span class="hint-text">该版本无需特定触发词</span>';
+  }
+  if ($('btn-civitai-copy-triggers')) $('btn-civitai-copy-triggers').disabled = !triggers.length;
+  if ($('btn-civitai-use-triggers')) $('btn-civitai-use-triggers').disabled = !triggers.length;
+
+  const dlBtn = $('btn-civitai-download-pc');
+  if (dlBtn && !state.civitaiDownloading) {
+    dlBtn.disabled = false;
+    dlBtn.textContent = isOwned ? '重新下载到电脑' : '一键下载到电脑';
+  }
+
+  const comfyUrl = state.settings.comfy?.serverUrl || '';
+  if (comfyUrl && ver?.id && !isOwned) {
+    const ownedLive = await checkComfyLoraDownloaded(comfyUrl, ver.id);
+    if (ownedLive && state.viewingCivitaiModel?.modelId === model.modelId) {
+      state.civitaiDownloadedIds.add(ver.id);
+      if (metaEl && !metaEl.querySelector('.civitai-owned')) {
+        metaEl.insertAdjacentHTML('beforeend', '<span class="meta-tag civitai-owned">✓ 已在电脑中</span>');
+      }
+      if (dlBtn && !state.civitaiDownloading) dlBtn.textContent = '重新下载到电脑';
+      renderSiteResults();
+    }
+  }
+}
+
+async function openCivitaiDetailModal(model) {
+  if (!model) return;
+  state.viewingCivitaiModel = model;
+  state.viewingCivitaiVersionIdx = 0;
+  if ($('civitai-detail-title')) $('civitai-detail-title').textContent = model.title || 'LoRA 详情';
+
+  const verSelect = $('civitai-version-select');
+  const versions = Array.isArray(model.versions) ? model.versions : [];
+  if (verSelect) {
+    verSelect.innerHTML = versions.map((v, idx) => {
+      const sz = formatCivitaiSizeKB(v.fileSizeKB);
+      const label = [v.name, v.baseModel ? `[${v.baseModel}]` : '', sz ? `(${sz})` : ''].filter(Boolean).join(' ');
+      return `<option value="${idx}">${escapeHtml(label)}</option>`;
+    }).join('');
+    verSelect.value = '0';
+  }
+
+  const folderSelect = $('civitai-folder-select');
+  if (folderSelect) {
+    folderSelect.innerHTML = '<option value="">按 LoRA Manager 默认路径自动归类</option>';
+    const comfyUrl = state.settings.comfy?.serverUrl || '';
+    if (comfyUrl) {
+      fetchComfyLoraFolders(comfyUrl).then((res) => {
+        const folders = Array.isArray(res?.folders) ? res.folders : [];
+        if (!folders.length || state.viewingCivitaiModel?.modelId !== model.modelId) return;
+        folderSelect.innerHTML = '<option value="">按 LoRA Manager 默认路径自动归类</option>'
+          + folders.map((f) => `<option value="${escapeHtml(f)}">${escapeHtml(f)}</option>`).join('');
+      }).catch(() => {});
+    }
+  }
+
+  $('modal-civitai-detail').style.display = 'flex';
+  await renderCivitaiDetailVersion(model, 0);
+}
+
 async function openSiteDetailModal(item) {
   state.viewingSiteItem = item;
   $('site-detail-title').textContent = item.title || '图站作品详情';
@@ -7260,23 +7491,124 @@ function bindEvents() {
     if (!state.siteDraftFilter) return;
     state.siteDraftFilter.excludeComic = e.target.checked;
   });
+  $('sf-civitai-base-group')?.querySelectorAll('.sf-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!state.siteDraftFilter) return;
+      state.siteDraftFilter.civitaiBaseModel = btn.dataset.val || 'all';
+      syncFilterSheetControls();
+    });
+  });
+  $('sf-civitai-period-group')?.querySelectorAll('.sf-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!state.siteDraftFilter) return;
+      state.siteDraftFilter.civitaiPeriod = btn.dataset.val || 'Month';
+      syncFilterSheetControls();
+    });
+  });
+  $('sf-civitai-nsfw-group')?.querySelectorAll('.sf-opt').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!state.siteDraftFilter) return;
+      state.siteDraftFilter.civitaiNsfw = btn.dataset.val === 'true';
+      syncFilterSheetControls();
+    });
+  });
   $('btn-sf-reset').addEventListener('click', () => {
-    state.siteDraftFilter = { orientation: 'all', rating: 'general', minScore: 0, excludeComic: false };
+    if (state.activeSite === 'civitai') {
+      state.siteDraftFilter = { civitaiBaseModel: 'all', civitaiPeriod: 'Month', civitaiNsfw: false };
+    } else {
+      state.siteDraftFilter = { orientation: 'all', rating: 'general', minScore: 0, excludeComic: false };
+    }
     syncFilterSheetControls();
   });
   $('btn-sf-apply').addEventListener('click', () => {
     if (state.siteDraftFilter) {
-      state.siteOrientation = state.siteDraftFilter.orientation;
-      if (state.activeSite === 'danbooru') state.danbooruRating = state.siteDraftFilter.rating;
-      else state.pixivRating = state.siteDraftFilter.rating;
-      state.siteMinScore = state.siteDraftFilter.minScore;
-      state.siteExcludeComic = state.siteDraftFilter.excludeComic;
+      if (state.activeSite === 'civitai') {
+        state.civitaiBaseModel = state.siteDraftFilter.civitaiBaseModel || 'all';
+        state.civitaiPeriod = state.siteDraftFilter.civitaiPeriod || 'Month';
+        state.civitaiNsfw = Boolean(state.siteDraftFilter.civitaiNsfw);
+      } else {
+        state.siteOrientation = state.siteDraftFilter.orientation;
+        if (state.activeSite === 'danbooru') state.danbooruRating = state.siteDraftFilter.rating;
+        else state.pixivRating = state.siteDraftFilter.rating;
+        state.siteMinScore = state.siteDraftFilter.minScore;
+        state.siteExcludeComic = state.siteDraftFilter.excludeComic;
+      }
     }
     $('modal-site-filter').style.display = 'none';
     updateSiteTabUI();
-  renderWorkshopSelectors();
-  renderWorkshopMessages();
+    renderWorkshopSelectors();
+    renderWorkshopMessages();
     loadSitePosts(true);
+  });
+
+  $('civitai-version-select')?.addEventListener('change', (e) => {
+    const model = state.viewingCivitaiModel;
+    if (!model) return;
+    renderCivitaiDetailVersion(model, Number(e.target.value || 0));
+  });
+  $('btn-civitai-copy-triggers')?.addEventListener('click', () => {
+    const ver = state.viewingCivitaiModel?.versions?.[state.viewingCivitaiVersionIdx];
+    const text = (ver?.trainedWords || []).join(', ');
+    if (!text) return;
+    copyPromptText(text);
+  });
+  $('btn-civitai-use-triggers')?.addEventListener('click', () => {
+    const ver = state.viewingCivitaiModel?.versions?.[state.viewingCivitaiVersionIdx];
+    const text = (ver?.trainedWords || []).join(', ');
+    if (!text) return;
+    const sceneInput = $('input-scene-tags');
+    if (sceneInput) {
+      const cur = sceneInput.value.trim();
+      sceneInput.value = cur ? `${cur}, ${text}` : text;
+    }
+    $('modal-civitai-detail').style.display = 'none';
+    switchTab('studio');
+    showToast('已将触发词追加到创作页提示词');
+  });
+  $('btn-civitai-copy-url')?.addEventListener('click', () => {
+    const url = state.viewingCivitaiModel?.modelUrl || '';
+    if (!url) return;
+    copyPromptText(url);
+  });
+  $('btn-civitai-download-pc')?.addEventListener('click', async () => {
+    const model = state.viewingCivitaiModel;
+    const ver = model?.versions?.[state.viewingCivitaiVersionIdx];
+    if (!model || !ver || state.civitaiDownloading) return;
+    const comfyUrl = state.settings.comfy?.serverUrl || '';
+    if (!comfyUrl) {
+      showToast('请先在「接口配置 → ComfyUI」填写电脑端地址', 3600);
+      return;
+    }
+    const btn = $('btn-civitai-download-pc');
+    const relPath = $('civitai-folder-select')?.value || '';
+    state.civitaiDownloading = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '正在下载到电脑…';
+    }
+    try {
+      await downloadCivitaiLoraToComfy(comfyUrl, {
+        modelId: model.modelId,
+        modelVersionId: ver.id,
+        relativePath: relPath,
+        useDefaultPaths: !relPath,
+      });
+      state.civitaiDownloadedIds.add(ver.id);
+      showToast(`「${model.title}」已下载到电脑 ComfyUI！`, 3600);
+      if (btn) btn.textContent = '✓ 已下载到电脑';
+      const metaEl = $('civitai-detail-meta');
+      if (metaEl && !metaEl.querySelector('.civitai-owned')) {
+        metaEl.insertAdjacentHTML('beforeend', '<span class="meta-tag civitai-owned">✓ 已在电脑中</span>');
+      }
+      renderSiteResults();
+      fetchComfyLoras(comfyUrl, { page: 1, pageSize: 60 }).catch(() => {});
+    } catch (err) {
+      showToast(err?.message || '下载到电脑失败，请检查 ComfyUI 连接', 4200);
+      if (btn) btn.textContent = '一键下载到电脑';
+    } finally {
+      state.civitaiDownloading = false;
+      if (btn) btn.disabled = false;
+    }
   });
 
   $('btn-site-layout').addEventListener('click', () => {

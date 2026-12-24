@@ -595,6 +595,7 @@
               <button class="site-tab active" data-site="danbooru" role="tab">Danbooru</button>
               <button class="site-tab" data-site="pixiv" role="tab">Pixiv</button>
               <button class="site-tab" data-site="pinterest" role="tab">Pinterest</button>
+              <button class="site-tab" data-site="civitai" role="tab">Civitai</button>
             </div>
             <div class="site-search-wrap">
               <svg class="site-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -1148,6 +1149,7 @@
         <button class="icon-btn sm" data-close="modal-site-filter">✕</button>
       </div>
       <div class="modal-body site-filter-body">
+        <div id="sf-art-body">
         <div class="sf-group">
           <div class="sf-label">画幅方向</div>
           <div class="sf-options cols-4" id="sf-orientation-group">
@@ -1182,6 +1184,37 @@
             <span class="sf-switch-track"></span>
           </label>
         </div>
+        </div>
+        <div id="sf-civitai-body" style="display:none;">
+          <div class="sf-group">
+            <div class="sf-label">底模类型</div>
+            <div class="sf-options civitai-base-opts" id="sf-civitai-base-group">
+              <button type="button" class="sf-opt active" data-val="all">不限</button>
+              <button type="button" class="sf-opt" data-val="Illustrious">Illustrious</button>
+              <button type="button" class="sf-opt" data-val="NoobAI">NoobAI</button>
+              <button type="button" class="sf-opt" data-val="Pony">Pony</button>
+              <button type="button" class="sf-opt" data-val="SDXL 1.0">SDXL</button>
+              <button type="button" class="sf-opt" data-val="Flux.1 D">Flux</button>
+              <button type="button" class="sf-opt" data-val="SD 1.5">SD 1.5</button>
+            </div>
+          </div>
+          <div class="sf-group">
+            <div class="sf-label">时间范围</div>
+            <div class="sf-options cols-4" id="sf-civitai-period-group">
+              <button type="button" class="sf-opt" data-val="Week">本周</button>
+              <button type="button" class="sf-opt active" data-val="Month">本月</button>
+              <button type="button" class="sf-opt" data-val="Year">今年</button>
+              <button type="button" class="sf-opt" data-val="AllTime">全部</button>
+            </div>
+          </div>
+          <div class="sf-group">
+            <div class="sf-label">内容分级</div>
+            <div class="sf-options cols-2" id="sf-civitai-nsfw-group">
+              <button type="button" class="sf-opt active" data-val="false">全年龄</button>
+              <button type="button" class="sf-opt" data-val="true">包含 NSFW</button>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="modal-foot site-detail-foot">
         <button class="btn-soft" id="btn-sf-reset" type="button">重置</button>
@@ -1210,6 +1243,50 @@
       <div class="modal-foot site-detail-foot">
         <button class="btn-soft" id="btn-site-extract-tags">提取全部标签</button>
         <button class="btn-primary" id="btn-site-send-vision">送去视觉反推</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：Civitai LoRA 详情与一键下载到电脑 -->
+  <div class="modal-backdrop" id="modal-civitai-detail" style="display:none;">
+    <div class="modal-sheet viewer-sheet civitai-detail-sheet no-bar">
+      <div class="modal-head">
+        <h3 id="civitai-detail-title">LoRA 详情</h3>
+        <button class="icon-btn sm" data-close="modal-civitai-detail">✕</button>
+      </div>
+      <div class="modal-body civitai-detail-body">
+        <div class="viewer-img-box civitai-media-box" id="civitai-detail-media">
+          <img id="civitai-detail-img" alt="LoRA 示例图" />
+        </div>
+        <div class="civitai-thumb-strip no-bar" id="civitai-detail-thumbs" style="display:none;"></div>
+        <div class="viewer-meta" id="civitai-detail-meta"></div>
+
+        <div class="civitai-field-row" id="civitai-version-row">
+          <label class="civitai-field-label" for="civitai-version-select">模型版本</label>
+          <select id="civitai-version-select" class="civitai-select"></select>
+        </div>
+
+        <div class="civitai-triggers-section" id="civitai-triggers-section">
+          <div class="civitai-triggers-head">
+            <span class="civitai-field-label">触发词</span>
+            <div class="civitai-trigger-actions">
+              <button type="button" class="btn-soft sm" id="btn-civitai-copy-triggers">复制</button>
+              <button type="button" class="btn-soft sm" id="btn-civitai-use-triggers">填入创作页</button>
+            </div>
+          </div>
+          <div class="tag-cloud" id="civitai-detail-triggers"></div>
+        </div>
+
+        <div class="civitai-field-row">
+          <label class="civitai-field-label" for="civitai-folder-select">电脑保存目录</label>
+          <select id="civitai-folder-select" class="civitai-select">
+            <option value="">按 LoRA Manager 默认路径自动归类</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-foot site-detail-foot">
+        <button class="btn-soft" id="btn-civitai-copy-url" type="button">复制链接</button>
+        <button class="btn-primary" id="btn-civitai-download-pc" type="button">一键下载到电脑</button>
       </div>
     </div>
   </div>

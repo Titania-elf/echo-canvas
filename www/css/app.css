@@ -6501,3 +6501,152 @@ button {
   background: var(--surface-soft);
   border: 1px solid var(--line);
 }
+
+/* ==================== Civitai LoRA 浏览与详情弹窗 ==================== */
+.site-art-card.civitai-card .civitai-card-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 22px 8px 7px;
+  background: linear-gradient(180deg, rgba(12, 15, 24, 0) 0%, rgba(12, 15, 24, 0.78) 68%, rgba(12, 15, 24, 0.92) 100%);
+  color: #fff;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.site-art-card.civitai-card .civitai-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.28;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+.site-art-card.civitai-card .civitai-card-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.84);
+}
+.site-art-card.civitai-card .civitai-base-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(6px);
+  font-weight: 500;
+  white-space: nowrap;
+  max-width: 68%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.site-art-card.civitai-card .civitai-dl-badge {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(16, 185, 129, 0.9);
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+}
+.sf-options.civitai-base-opts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.sf-options.cols-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.civitai-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.civitai-media-box video {
+  width: 100%;
+  max-height: 360px;
+  border-radius: 12px;
+  object-fit: contain;
+  background: rgba(0, 0, 0, 0.15);
+}
+.civitai-thumb-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 0;
+}
+.civitai-thumb-btn {
+  flex: 0 0 54px;
+  width: 54px;
+  height: 54px;
+  padding: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 2px solid transparent;
+  background: var(--bg-soft, rgba(128, 128, 128, 0.12));
+  cursor: pointer;
+}
+.civitai-thumb-btn.active {
+  border-color: var(--accent, #4f6ef7);
+}
+.civitai-thumb-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.civitai-field-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.civitai-field-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-sub, #6b7280);
+}
+.civitai-select {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
+  background: var(--surface-2, var(--bg-soft, #f3f4f6));
+  color: var(--text, #111827);
+  font-size: 13.5px;
+  outline: none;
+}
+.civitai-triggers-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.civitai-triggers-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.civitai-trigger-actions {
+  display: flex;
+  gap: 6px;
+}
+.meta-tag.civitai-owned {
+  background: rgba(16, 185, 129, 0.16);
+  color: #059669;
+  border-color: rgba(16, 185, 129, 0.35);
+}
+[data-theme="dark"] .meta-tag.civitai-owned {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+}
