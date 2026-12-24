@@ -188,8 +188,8 @@ function applyTheme(theme) {
   }
   $('topbar-status').textContent = state.theme === 'dark' ? '暗室模式' : '白瓷画廊';
   $('icon-theme').innerHTML = state.theme === 'dark'
-    ? '<circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>'
-    : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>';
+    ? '<path d="M20.2 14.2A8 8 0 1 1 9.8 3.8a6.3 6.3 0 0 0 10.4 10.4z" fill="currentColor" fill-opacity="0.2"></path><path d="M18 4.5l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5.5-1.3z" fill="currentColor" stroke="none"></path>'
+    : '<circle cx="12" cy="12" r="4.5" fill="currentColor" fill-opacity="0.22"></circle><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"></path>';
 }
 
 const PAGE_TITLES = { studio: '创作', workshop: '提示词工坊', ocs: 'OC 档案', sites: '图站', gallery: '画册', data: '数据管理' };
