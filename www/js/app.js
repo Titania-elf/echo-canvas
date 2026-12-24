@@ -784,6 +784,7 @@ function getActiveFilterSummary() {
 }
 
 function updateSiteTabUI() {
+  if (state.activeSite === 'pinterest') state.activeSite = 'danbooru';
   document.querySelectorAll('.site-switcher .site-tab').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.site === state.activeSite);
   });
@@ -9728,7 +9729,7 @@ function computeDataStats() {
     {
       key: 'config',
       label: '接口、图站与联动配置',
-      detail: `${state.pinterestBoards.length} 公开画板 · ${(state.settings.discord?.webhooks || []).length} DC 频道`,
+      detail: `${(state.settings.discord?.webhooks || []).length} DC 频道`,
       bytes: configBytes,
     },
   ];

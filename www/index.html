@@ -479,7 +479,7 @@
                       </span>
                       <span class="ws-attach-menu-text">
                         <strong>逛图站选图</strong>
-                        <small>Danbooru / P站 / Pinterest 一键选入</small>
+                        <small>Danbooru / P站 一键选入参考图</small>
                       </span>
                     </button>
                     <button type="button" class="ws-attach-menu-item" id="btn-ws-pick-gallery">
@@ -594,7 +594,6 @@
             <div class="site-switcher" role="tablist">
               <button class="site-tab active" data-site="danbooru" role="tab">Danbooru</button>
               <button class="site-tab" data-site="pixiv" role="tab">Pixiv</button>
-              <button class="site-tab" data-site="pinterest" role="tab">Pinterest</button>
               <button class="site-tab" data-site="civitai" role="tab">Civitai</button>
             </div>
             <div class="site-search-wrap">
@@ -617,7 +616,6 @@
             </div>
 
             <div class="site-toolbar-right">
-              <button class="site-tool-btn" id="btn-pin-boards" type="button" style="display:none;">管理画板</button>
               <button class="site-tool-btn" id="btn-site-filter" type="button">
                 <span class="site-filter-dot" id="site-filter-dot" style="display:none;"></span>
                 <span id="site-filter-label">筛选</span>
@@ -719,10 +717,6 @@
               <label class="data-check-item">
                 <input type="checkbox" id="chk-exp-workflows" checked />
                 <span>工作流、工坊技能与反推规则</span>
-              </label>
-              <label class="data-check-item">
-                <input type="checkbox" id="chk-exp-boards" checked />
-                <span>Pinterest 公开画板</span>
               </label>
               <label class="data-check-item">
                 <input type="checkbox" id="chk-exp-workshop" />
@@ -1910,30 +1904,6 @@
     </div>
   </div>
 
-  <!-- Pinterest 公开画板管理弹窗 -->
-  <div class="modal-backdrop" id="modal-pin-boards" style="display:none;">
-    <div class="modal-card sm">
-      <div class="modal-head">
-        <h3>Pinterest 公开画板</h3>
-        <button class="modal-close" data-close="modal-pin-boards">✕</button>
-      </div>
-      <div class="modal-body">
-        <div class="field-group">
-          <label class="field-label">添加公开画板或主页链接</label>
-          <input type="text" id="input-pin-board-url" class="input" placeholder="粘贴画板链接、pin.it 短链或 用户名/画板名" />
-        </div>
-        <div class="field-group">
-          <label class="field-label">备注名称（选填）</label>
-          <div class="row-inline">
-            <input type="text" id="input-pin-board-name" class="input" placeholder="如：角色构图参考" />
-            <button class="btn-primary sm" id="btn-add-pin-board" type="button">添加</button>
-          </div>
-        </div>
-        <div class="pin-board-list" id="pin-board-list"></div>
-        <p class="hint-text" style="margin-top:10px;">仅支持公开状态的画板，每次拉取最新一批作品。刷官方 Pinterest 时也可以直接点「分享」→「回声绘境」把单图送进反推。</p>
-      </div>
-    </div>
-  </div>
 
     <!-- 电脑电源遥控弹窗 -->
   <div class="modal-backdrop" id="modal-pc-power" style="display:none;">
