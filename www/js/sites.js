@@ -676,9 +676,17 @@ export async function fetchCivitaiModels({
     params.append('types', 'LoCon');
     params.append('types', 'DoRA');
   }
+  const cleanTag = String(tag || '').trim();
+  const cleanQuery = String(query || '').trim();
+
   params.set('limit', String(limit));
   params.set('sort', sort || 'Highest Rated');
-  if (period) params.set('period', period);
+  // Civitai 关键词搜索接口在传入 Month/Week/Year 时间范围时会返回空结果，搜索时必须用 AllTime
+  if (cleanQuery) {
+    params.set('period', 'AllTime');
+  } else if (period) {
+    params.set('period', period);
+  }
   params.set('nsfw', nsfw ? 'true' : 'false');
 
   if (baseModel && baseModel !== 'all') {
@@ -688,11 +696,9 @@ export async function fetchCivitaiModels({
       params.append('baseModels', bm);
     }
   }
-  const cleanTag = String(tag || '').trim();
   if (cleanTag) {
     params.set('tag', cleanTag);
   }
-  const cleanQuery = String(query || '').trim();
   if (cleanQuery) {
     params.set('query', cleanQuery);
     if (page > 1) params.set('page', String(page));
@@ -700,14 +706,29 @@ export async function fetchCivitaiModels({
     params.set('cursor', String(cursor));
   }
 
-  const data = await smartHttpJson({
+  let data = await smartHttpJson({
     url: `${CIVITAI_API_BASE}/models?${params.toString()}`,
     method: 'GET',
     headers,
     timeoutMs: 25000,
   });
 
-  const rawItems = Array.isArray(data?.items) ? data.items : [];
+  let rawItems = Array.isArray(data?.items) ? data.items : [];
+
+  // 若关键词搜标题无结果且未指定用途标签，自动按同名标签兜底搜一次
+  if (!rawItems.length && cleanQuery && !cleanTag && page === 1) {
+    const tagParams = new URLSearchParams(params);
+    tagParams.delete('query');
+    tagParams.delete('page');
+    tagParams.set('tag', cleanQuery.toLowerCase());
+    data = await smartHttpJson({
+      url: `${CIVITAI_API_BASE}/models?${tagParams.toString()}`,
+      method: 'GET',
+      headers,
+      timeoutMs: 25000,
+    });
+    rawItems = Array.isArray(data?.items) ? data.items : [];
+  }
   const items = rawItems.map(normalizeCivitaiModel).filter((it) => it.modelId > 0 && it.thumbUrl);
   const nextCursor = String(data?.metadata?.nextCursor || '');
   const hasMore = cleanQuery
