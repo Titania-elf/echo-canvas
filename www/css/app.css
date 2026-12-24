@@ -2668,6 +2668,10 @@ button {
   box-shadow: 0 4px 12px rgba(86, 88, 229, 0.22);
   white-space: nowrap;
 }
+.d-gen-btn.is-stopping {
+  background: linear-gradient(135deg, #e05252 0%, #c93b3b 100%);
+  box-shadow: 0 4px 12px rgba(210, 62, 62, 0.28);
+}
 .d-gen-btn:disabled {
   opacity: 0.65;
   pointer-events: none;

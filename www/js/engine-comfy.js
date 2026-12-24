@@ -1565,7 +1565,53 @@ async function submitComfyReviewDecision(host, clientId, review, decision) {
     await smartHttpJson({ url: `${host}/interrupt`, method: 'POST', body: {}, timeoutMs: 8000 }).catch(() => {});
   }
 }
-export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = '', positivePrompt, negativePrompt, seed, onProgress = () => {}, onReviewPrompt = null }) {
+function createUserAbortError() {
+  const err = new Error('已手动停止当前工作流');
+  err.isUserAbort = true;
+  return err;
+}
+
+function sleepWithSignal(ms, signal) {
+  if (signal?.aborted) return Promise.reject(createUserAbortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(tid);
+      reject(createUserAbortError());
+    };
+    const tid = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export async function interruptComfyUI(serverUrl, promptId = '') {
+  const host = normalizeHost(serverUrl);
+  if (!host) return;
+  const tasks = [];
+  if (promptId) {
+    tasks.push(
+      smartHttpJson({
+        url: `${host}/queue`,
+        method: 'POST',
+        body: { delete: [String(promptId)] },
+        timeoutMs: 6000,
+      }).catch(() => {})
+    );
+  }
+  tasks.push(
+    smartHttpJson({
+      url: `${host}/interrupt`,
+      method: 'POST',
+      body: {},
+      timeoutMs: 8000,
+    }).catch(() => {})
+  );
+  await Promise.allSettled(tasks);
+}
+
+export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = '', positivePrompt, negativePrompt, seed, onProgress = () => {}, onReviewPrompt = null, signal = null, onPromptQueued = null }) {
   const host = normalizeHost(comfyConfig.serverUrl);
   if (!host) throw new Error('请先在右上角「设置」中填写本地 ComfyUI 地址');
   const width = Math.min(4096, Math.max(64, Math.round(Number(comfyConfig.width) || 832)));
@@ -1610,19 +1656,40 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
     : { close: () => {} };
   let pausedMs = 0;
   let aaalicePollEnabled = typeof onReviewPrompt === 'function';
+  let currentPromptId = '';
+  let activeReview = null;
+  const handleAbort = () => {
+    if (activeReview) {
+      submitComfyReviewDecision(host, clientId, activeReview, { action: 'cancel', selected: [] }).catch(() => {});
+    }
+    interruptComfyUI(host, currentPromptId).catch(() => {});
+  };
+  if (signal) {
+    if (signal.aborted) {
+      reviewSocket.close();
+      throw createUserAbortError();
+    }
+    signal.addEventListener('abort', handleAbort, { once: true });
+  }
 
   try {
     onProgress('已提交生图任务至本地 ComfyUI...');
-    const queueRes = await smartHttpJson({ url: `${host}/prompt`, method: 'POST', body: { prompt: promptGraph, client_id: clientId }, timeoutMs: 30000 });
+    const queueRes = await smartHttpJson({ url: `${host}/prompt`, method: 'POST', body: { prompt: promptGraph, client_id: clientId }, timeoutMs: 30000, signal });
     const promptId = queueRes?.prompt_id;
     if (!promptId) throw new Error('ComfyUI 未返回任务编号，请检查工作流或模型名称');
+    currentPromptId = String(promptId);
+    if (typeof onPromptQueued === 'function') onPromptQueued(currentPromptId);
+    if (signal?.aborted) {
+      await interruptComfyUI(host, currentPromptId);
+      throw createUserAbortError();
+    }
     let outputImageInfo = null;
     let firstPassImageInfo = null;
     let reviewFirstPassDataUrl = '';
     let activeAttempts = 0;
 
     while (activeAttempts < 180) {
-      await new Promise((r) => setTimeout(r, 1200));
+      await sleepWithSignal(1200, signal);
 
       if (aaalicePollEnabled && !pendingReviews.length) {
         try {
@@ -1651,11 +1718,15 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
         const review = pendingReviews.shift();
         handledReviewKeys.add(review.key);
         onProgress('阶段出图完成，等待你确认是否继续...');
+        activeReview = review;
         const loadedImages = await fetchComfyReviewImages(host, review.images);
+        if (signal?.aborted) throw createUserAbortError();
         const pauseStart = performance.now();
         const decision = await onReviewPrompt({ ...review, images: loadedImages });
         pausedMs += Math.max(0, performance.now() - pauseStart);
+        activeReview = null;
         await submitComfyReviewDecision(host, clientId, review, decision);
+        if (signal?.aborted) throw createUserAbortError();
         if (decision?.action !== 'confirm') {
           const cancelErr = new Error(decision?.action === 'reroll' ? '已中止并准备重抽' : '已中止本次生图');
           cancelErr.isReviewCancel = true;
@@ -1672,8 +1743,10 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
       }
 
       activeAttempts += 1;
+      if (signal?.aborted) throw createUserAbortError();
       onProgress(`本地 ComfyUI 渲染中（${Math.round(activeAttempts * 1.2)}s）...`);
-      const hist = await smartHttpJson({ url: `${host}/history/${promptId}`, method: 'GET', timeoutMs: 15000 });
+      const hist = await smartHttpJson({ url: `${host}/history/${promptId}`, method: 'GET', timeoutMs: 15000, signal });
+      if (signal?.aborted) throw createUserAbortError();
       const record = hist?.[promptId];
       if (record?.status?.status_str === 'error') throw new Error('ComfyUI 执行出错，请查看电脑端控制台日志');
       if (record?.outputs) {
@@ -1720,6 +1793,7 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
       positivePrompt: positivePrompt.trim(), negative: (negativePrompt || '').trim(),
     };
   } finally {
+    if (signal) signal.removeEventListener('abort', handleAbort);
     reviewSocket.close();
   }
 }

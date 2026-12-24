@@ -36,6 +36,7 @@ import {
   isComfyPreviewFailed,
   clearComfyPreviewCache,
   isVideoPreviewUrl,
+  interruptComfyUI,
 } from './engine-comfy.js';
 import {
   fetchDanbooruPosts,
@@ -92,6 +93,9 @@ const state = {
   workshopAbortController: null,
   activeComfyStageIdx: 0,
   isGenerating: false,
+  genAbortController: null,
+  activeComfyPromptId: '',
+  _cancelActiveReview: null,
   updater: {
     nativeState: null,
     checking: false,
@@ -6344,6 +6348,7 @@ function openComfyReviewModal(review) {
       rerollBtn.onclick = null;
       confirmBtn.onclick = null;
       if (minBtn) minBtn.onclick = null;
+      state._cancelActiveReview = null;
       if (reopenPill) {
         reopenPill.onclick = null;
         reopenPill.style.display = 'none';
@@ -6371,6 +6376,7 @@ function openComfyReviewModal(review) {
         modal.style.display = 'flex';
       };
     }
+    state._cancelActiveReview = (act = 'cancel') => cleanupAndResolve(act);
     cancelBtn.onclick = () => cleanupAndResolve('cancel');
     rerollBtn.onclick = () => cleanupAndResolve('reroll');
     confirmBtn.onclick = () => cleanupAndResolve('confirm');
@@ -6697,8 +6703,33 @@ function bindSoundAndCompareEvents() {
     if (compareUiState.peeking) setComparePeeking(false);
   });
 }
+function stopActiveGeneration() {
+  if (!state.isGenerating) return;
+  const btn = $('btn-generate');
+  const progress = $('gen-progress');
+  if (btn) btn.disabled = true;
+  if ($('btn-generate-text')) $('btn-generate-text').textContent = '停止中...';
+  if (progress) {
+    progress.style.display = 'flex';
+    progress.textContent = '正在停止当前工作流...';
+  }
+  state._pendingReroll = false;
+  if (typeof state._cancelActiveReview === 'function') {
+    state._cancelActiveReview('cancel');
+  }
+  if (state.genAbortController && !state.genAbortController.signal.aborted) {
+    state.genAbortController.abort();
+  }
+  if (state.activeEngine === 'comfy' && state.settings.comfy?.serverUrl) {
+    interruptComfyUI(state.settings.comfy.serverUrl, state.activeComfyPromptId).catch(() => {});
+  }
+}
+
 async function handleGenerate() {
-  if (state.isGenerating) return;
+  if (state.isGenerating) {
+    stopActiveGeneration();
+    return;
+  }
   const sndCfg = getEffectiveSoundConfig();
   if (sndCfg.enabled !== false || sndCfg.onReview !== false) {
     unlockAudio();
@@ -6712,11 +6743,15 @@ async function handleGenerate() {
   }
 
   state.isGenerating = true;
+  const abortCtrl = new AbortController();
+  state.genAbortController = abortCtrl;
+  state.activeComfyPromptId = '';
   const genStartedAt = performance.now();
   const btn = $('btn-generate');
   const progress = $('gen-progress');
-  btn.disabled = true;
-  $('btn-generate-text').textContent = '绘制中...';
+  btn.disabled = false;
+  btn.classList.add('is-stopping');
+  $('btn-generate-text').textContent = '停止';
   progress.style.display = 'flex';
   progress.textContent = state.activeEngine === 'nai'
     ? '正在连接 NovelAI 绘制中...'
@@ -6735,15 +6770,26 @@ async function handleGenerate() {
         ...state.settings.nai,
         useCharRef: $('chk-nai-charref').checked,
       };
-      result = await generateWithNAI({
-        naiConfig: naiCfg,
-        positivePrompt: positive,
-        negativePrompt: negative,
-        seed: seedVal,
-        ocPortraitDataUrl: portraitUrls[0] || '',
-        ocPortraitDataUrls: portraitUrls,
-        charPrompts,
-      });
+      result = await Promise.race([
+        generateWithNAI({
+          naiConfig: naiCfg,
+          positivePrompt: positive,
+          negativePrompt: negative,
+          seed: seedVal,
+          ocPortraitDataUrl: portraitUrls[0] || '',
+          ocPortraitDataUrls: portraitUrls,
+          charPrompts,
+        }),
+        new Promise((_, reject) => {
+          const onAbort = () => {
+            const e = new Error('已手动停止当前任务');
+            e.isUserAbort = true;
+            reject(e);
+          };
+          if (abortCtrl.signal.aborted) onAbort();
+          else abortCtrl.signal.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]);
     } else {
       const customWf = state.workflows.find((w) => w.id === state.settings.comfy.workflowId);
       result = await generateWithComfyUI({
@@ -6754,6 +6800,8 @@ async function handleGenerate() {
         seed: seedVal,
         onProgress: (msg) => { progress.textContent = msg; },
         onReviewPrompt: (review) => openComfyReviewModal(review),
+        signal: abortCtrl.signal,
+        onPromptQueued: (pid) => { state.activeComfyPromptId = pid || ''; },
       });
     }
 
@@ -6815,7 +6863,10 @@ async function handleGenerate() {
     triggerGenNotificationSound('complete');
     showToast('绘制完成，已自动收入本地画册');
   } catch (err) {
-    if (err?.isReviewCancel) {
+    if (err?.isUserAbort || err?.name === 'AbortError' || abortCtrl.signal.aborted) {
+      state._pendingReroll = false;
+      showToast('已停止当前工作流');
+    } else if (err?.isReviewCancel) {
       if (err.reroll) {
         if ($('input-seed')) $('input-seed').value = '';
         showToast('已中止当前出图，正在重新抽卡...');
@@ -6828,7 +6879,10 @@ async function handleGenerate() {
     }
   } finally {
     state.isGenerating = false;
+    state.genAbortController = null;
+    state.activeComfyPromptId = '';
     btn.disabled = false;
+    btn.classList.remove('is-stopping');
     $('btn-generate-text').textContent = '绘制';
     progress.style.display = 'none';
     if (state._pendingReroll) {
