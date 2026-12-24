@@ -1822,9 +1822,25 @@ export async function checkComfyLoraDownloaded(serverUrl, modelVersionId, modelT
 /**
  * 通知电脑端 LoRA Manager 直接从 Civitai 下载指定 LoRA 到电脑目录
  */
+async function fetchComfyModelRoot(host, modelType = 'lora') {
+  const prefix = String(modelType || '').toLowerCase() === 'checkpoint' ? 'checkpoints' : 'loras';
+  try {
+    const res = await smartHttpJson({
+      url: `${host}/api/lm/${prefix}/roots`,
+      method: 'GET',
+      timeoutMs: 8000,
+    });
+    const roots = Array.isArray(res?.roots) ? res.roots.filter(Boolean) : [];
+    return roots[0] || '';
+  } catch {
+    return '';
+  }
+}
+
 export async function downloadCivitaiLoraToComfy(serverUrl, {
   modelId,
   modelVersionId,
+  modelType = 'lora',
   relativePath = '',
   useDefaultPaths = true,
 } = {}) {
@@ -1832,16 +1848,21 @@ export async function downloadCivitaiLoraToComfy(serverUrl, {
   if (!host) throw new Error('请先在「接口配置 → ComfyUI」填写电脑端地址');
   if (!modelId && !modelVersionId) throw new Error('缺少模型或版本 ID');
 
-  const payload = {
-    model_id: Number(modelId) || undefined,
-    model_version_id: Number(modelVersionId) || undefined,
-    use_default_paths: Boolean(useDefaultPaths && !relativePath),
-  };
-  if (relativePath) {
-    payload.relative_path = String(relativePath).trim();
-  }
+  const cleanRel = String(relativePath || '').trim();
+  const modelRoot = await fetchComfyModelRoot(host, modelType);
 
-  try {
+  const sendDownload = async (useDefault) => {
+    const payload = {
+      model_id: Number(modelId) || undefined,
+      model_version_id: Number(modelVersionId) || undefined,
+      use_default_paths: Boolean(useDefault && !cleanRel),
+    };
+    if (modelRoot) {
+      payload.model_root = modelRoot;
+    }
+    if (cleanRel) {
+      payload.relative_path = cleanRel;
+    }
     const res = await smartHttpJson({
       url: `${host}/api/lm/download-model`,
       method: 'POST',
@@ -1853,10 +1874,17 @@ export async function downloadCivitaiLoraToComfy(serverUrl, {
       throw new Error(String(res.error || '电脑端下载失败，请检查 LoRA Manager 日志'));
     }
     return res;
+  };
+
+  try {
+    return await sendDownload(Boolean(useDefaultPaths && !cleanRel));
   } catch (err) {
     const msg = String(err?.message || '');
+    if (useDefaultPaths && !cleanRel && modelRoot && /save directory|default.*path|destination folder/i.test(msg)) {
+      return await sendDownload(false);
+    }
     if (msg.includes('401') || /early access/i.test(msg)) {
-      throw new Error('该 LoRA 为 Civitai 早鸟/需登录解锁内容，请确认电脑端 LoRA Manager 已配置 API Key 或先解锁');
+      throw new Error('该模型为 Civitai 早鸟/需登录解锁内容，请确认电脑端 LoRA Manager 已配置 API Key 或先解锁');
     }
     if (msg.includes('429') || /rate.?limit/i.test(msg)) {
       throw new Error('Civitai 下载请求过于频繁，请稍后再试');

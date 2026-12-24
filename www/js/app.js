@@ -7674,6 +7674,7 @@ function bindEvents() {
       await downloadCivitaiLoraToComfy(comfyUrl, {
         modelId: model.modelId,
         modelVersionId: ver.id,
+        modelType: model.modelType || 'lora',
         relativePath: relPath,
         useDefaultPaths: !relPath,
       });
