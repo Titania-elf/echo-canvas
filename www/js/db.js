@@ -162,6 +162,7 @@ export const DEFAULT_SETTINGS = {
     sampler: 'euler_ancestral',
     scheduler: 'normal',
     preserveWorkflowParams: false,
+    syncDeleteComputer: true,
     workflowStageOverrides: {},
     selectedLoras: [],
     cachedDiffusionModels: [],

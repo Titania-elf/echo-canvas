@@ -1586,6 +1586,37 @@ function sleepWithSignal(ms, signal) {
   });
 }
 
+export async function pingEchoCanvasComfyHelper(serverUrl) {
+  const host = normalizeHost(serverUrl);
+  if (!host) return { ok: false };
+  try {
+    const res = await smartHttpJson({ url: `${host}/echo-canvas/ping`, method: 'GET', timeoutMs: 4000 });
+    return res && res.ok ? res : { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function deleteComfyOutputFiles(serverUrl, files = []) {
+  const host = normalizeHost(serverUrl);
+  if (!host) return { ok: false, error: '未配置 ComfyUI 地址' };
+  const cleanFiles = (Array.isArray(files) ? files : [])
+    .filter((f) => f && f.filename)
+    .map((f) => ({
+      filename: String(f.filename),
+      subfolder: String(f.subfolder || ''),
+      type: String(f.type || 'output'),
+    }));
+  if (!cleanFiles.length) return { ok: true, deleted: [], not_found: [], errors: [] };
+  const res = await smartHttpJson({
+    url: `${host}/echo-canvas/delete-output`,
+    method: 'POST',
+    body: { files: cleanFiles },
+    timeoutMs: 10000,
+  });
+  return res || { ok: false };
+}
+
 export async function interruptComfyUI(serverUrl, promptId = '') {
   const host = normalizeHost(serverUrl);
   if (!host) return;
@@ -1785,6 +1816,11 @@ export async function generateWithComfyUI({ comfyConfig, customWorkflowJson = ''
     return {
       imageDataUrl: finalDataUrl,
       firstPassDataUrl,
+      comfyOutput: {
+        filename: String(outputImageInfo.filename || ''),
+        subfolder: String(outputImageInfo.subfolder || ''),
+        type: String(outputImageInfo.type || 'output'),
+      },
       seed: finalSeed,
       model: comfyConfig.checkpoint || 'ComfyUI 工作流',
       loraSummary: selectedLoras.filter((l) => l && l.enabled !== false).map((l) => `${l.name || l.fileName}:${l.strength}`).join(', '),

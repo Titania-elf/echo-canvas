@@ -37,6 +37,8 @@ import {
   clearComfyPreviewCache,
   isVideoPreviewUrl,
   interruptComfyUI,
+  pingEchoCanvasComfyHelper,
+  deleteComfyOutputFiles,
 } from './engine-comfy.js';
 import {
   fetchDanbooruPosts,
@@ -3276,6 +3278,7 @@ function openSettingsModal(defaultSubTab = 'home') {
   if ($('set-nai-url')) $('set-nai-url').value = s.nai.baseUrl || DEFAULT_NAI_BASE_URL;
   $('set-nai-key').value = s.nai.apiKey || '';
   $('set-comfy-url').value = s.comfy.serverUrl || '';
+  if ($('chk-comfy-sync-delete')) $('chk-comfy-sync-delete').checked = s.comfy.syncDeleteComputer !== false;
 
   $('set-pixiv-cookie').value = s.sites.pixivCookie || '';
   $('set-pixiv-mirror').value = s.sites.pixivMirror || 'i.pixiv.re';
@@ -4807,8 +4810,16 @@ async function handleSyncComfy(fromSettings = false) {
     await persistComfySettings();
     renderComfyStudioPanel();
     renderEnginePresetStrip();
+    const helperRes = await pingEchoCanvasComfyHelper(url);
+    const helperEl = $('comfy-helper-status');
+    if (helperEl) {
+      helperEl.textContent = helperRes?.ok
+        ? `已检测到电脑端「回声绘境 ComfyUI 助手」v${helperRes.version || '1.0.0'}，删图时将同步直接删除电脑原图。`
+        : '未检测到电脑端「回声绘境 ComfyUI 助手」插件（若刚放入插件目录，重启一次 ComfyUI 即可生效）。';
+    }
     const lmText = res.hasLoraManager ? '已检测到 LoRA Manager' : '未检测到 LoRA Manager（仅使用原生 LoRA）';
-    if (resultEl) resultEl.textContent = `连接成功：${res.deviceName}（扩散模型 ${res.diffusionModels.length} 个、传统底模 ${res.checkpoints.length} 个，${lmText}）`;
+    const helperText = helperRes?.ok ? '已检测到同步删图助手' : '未检测到同步删图助手';
+    if (resultEl) resultEl.textContent = `连接成功：${res.deviceName}（扩散模型 ${res.diffusionModels.length} 个、传统底模 ${res.checkpoints.length} 个，${lmText}，${helperText}）`;
     showToast(`已同步 ${res.diffusionModels.length + res.checkpoints.length} 个底模`);
   } catch (err) {
     if (fromSettings && resultEl) resultEl.textContent = `连接失败：${err.message}`;
@@ -6815,6 +6826,7 @@ async function handleGenerate() {
 
     const savedArt = await db.addGalleryItem({
       imageDataUrl: result.imageDataUrl,
+      comfyOutput: (state.activeEngine === 'comfy' && result.comfyOutput?.filename) ? result.comfyOutput : null,
       ocId: oc?.id || null,
       ocIds: selectedOCs.map((o) => o.id),
       ocName: selectedOCs.map((o) => o.name).join(' + '),
@@ -7583,10 +7595,35 @@ function bindEvents() {
       btn.textContent = oldText;
     }
   });
+  async function syncDeleteComfyOutputs(artItems = []) {
+    if (state.settings.comfy?.syncDeleteComputer === false) return { attempted: false };
+    const serverUrl = (state.settings.comfy?.serverUrl || '').trim();
+    if (!serverUrl) return { attempted: false };
+    const files = (Array.isArray(artItems) ? artItems : [])
+      .filter((a) => a && a.engine === 'comfy' && a.comfyOutput?.filename)
+      .map((a) => a.comfyOutput);
+    if (!files.length) return { attempted: false };
+    try {
+      const res = await deleteComfyOutputFiles(serverUrl, files);
+      if (res && res.ok) {
+        return {
+          attempted: true,
+          ok: true,
+          deletedCount: Array.isArray(res.deleted) ? res.deleted.length : 0,
+          notFoundCount: Array.isArray(res.not_found) ? res.not_found.length : 0,
+        };
+      }
+      return { attempted: true, ok: false };
+    } catch {
+      return { attempted: true, ok: false };
+    }
+  }
+
   $('btn-result-delete')?.addEventListener('click', async (e) => {
     e.stopPropagation();
     if (!state.lastResult) return;
-    const targetId = state.lastResult.id;
+    const targetArt = state.lastResult;
+    const targetId = targetArt.id;
     try {
       if (targetId) {
         await db.deleteGalleryItem(targetId);
@@ -7605,7 +7642,14 @@ function bindEvents() {
       if ($('result-meta-badge')) $('result-meta-badge').style.display = 'none';
       if ($('btn-result-again')) $('btn-result-again').style.display = 'none';
       if ($('stage-empty')) $('stage-empty').style.display = '';
-      showToast('已删除当前成图并从画册移除');
+      const pcRes = await syncDeleteComfyOutputs([targetArt]);
+      if (pcRes.attempted && pcRes.ok && pcRes.deletedCount > 0) {
+        showToast('已删除当前成图，并同步删除电脑原图');
+      } else if (pcRes.attempted && !pcRes.ok) {
+        showToast('已从手机画册删除（电脑端未连接或未重启助手）', 3200);
+      } else {
+        showToast('已删除当前成图并从画册移除');
+      }
     } catch (err) {
       showToast(err?.message || '删除失败');
     }
@@ -8459,6 +8503,7 @@ function bindEvents() {
     state.settings.comfy = {
       ...state.settings.comfy,
       serverUrl: $('set-comfy-url').value.trim(),
+      syncDeleteComputer: Boolean($('chk-comfy-sync-delete')?.checked ?? true),
     };
     state.settings.sites = {
       ...state.settings.sites,
@@ -8548,11 +8593,19 @@ function bindEvents() {
   $('btn-viewer-delete').addEventListener('click', async () => {
     if (!state.viewingArtId) return;
     const targetId = state.viewingArtId;
+    const targetArt = state.gallery.find((a) => a.id === targetId) || null;
     await db.deleteGalleryItem(targetId);
     state.gallery = state.gallery.filter((a) => a.id !== targetId);
     removeGalleryCardsByIds([targetId]);
     $('modal-viewer').style.display = 'none';
-    showToast('已从本地画册移除');
+    const pcRes = await syncDeleteComfyOutputs(targetArt ? [targetArt] : []);
+    if (pcRes.attempted && pcRes.ok && pcRes.deletedCount > 0) {
+      showToast('已从画册移除，并同步删除电脑原图');
+    } else if (pcRes.attempted && !pcRes.ok) {
+      showToast('已从手机画册移除（电脑端未连接或未重启助手）', 3200);
+    } else {
+      showToast('已从本地画册移除');
+    }
   });
 
   // 画册批量管理
@@ -8644,13 +8697,21 @@ function bindEvents() {
     const okBtn = $('btn-gallery-batch-delete-ok');
     if (okBtn) okBtn.disabled = true;
     try {
+      const idSet = new Set(ids);
+      const removedItems = state.gallery.filter((a) => idSet.has(a.id));
       for (const id of ids) {
         await db.deleteGalleryItem(id);
       }
-      const idSet = new Set(ids);
       state.gallery = state.gallery.filter((a) => !idSet.has(a.id));
       removeGalleryCardsByIds(ids);
-      showToast(`已从本地画册移除 ${ids.length} 张作品`);
+      const pcRes = await syncDeleteComfyOutputs(removedItems);
+      if (pcRes.attempted && pcRes.ok && pcRes.deletedCount > 0) {
+        showToast(`已移除 ${ids.length} 张作品，并同步删除电脑原图 ${pcRes.deletedCount} 张`);
+      } else if (pcRes.attempted && !pcRes.ok) {
+        showToast(`已从手机画册移除 ${ids.length} 张（电脑端未同步）`, 3200);
+      } else {
+        showToast(`已从本地画册移除 ${ids.length} 张作品`);
+      }
     } finally {
       state.galleryBatchBusy = false;
       if (okBtn) okBtn.disabled = false;
