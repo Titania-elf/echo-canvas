@@ -1762,13 +1762,52 @@ function renderGallery() {
   updateGalleryBatchUi();
 }
 
-function openViewerModal(artId) {
+let viewerSuppressClickUntil = 0;
+
+function updateViewerNavUI() {
+  const total = state.gallery.length;
+  const idx = state.gallery.findIndex((a) => a.id === state.viewingArtId);
+  const prevBtn = $('btn-viewer-prev');
+  const nextBtn = $('btn-viewer-next');
+  const pill = $('viewer-index-pill');
+  const zoomCounter = $('img-zoom-counter');
+  const showNav = total > 1 && idx >= 0;
+  if (prevBtn) prevBtn.style.display = showNav && idx > 0 ? 'inline-flex' : 'none';
+  if (nextBtn) nextBtn.style.display = showNav && idx < total - 1 ? 'inline-flex' : 'none';
+  if (pill) {
+    pill.style.display = showNav ? 'inline-flex' : 'none';
+    if (showNav) pill.textContent = `${idx + 1} / ${total}`;
+  }
+  if (zoomCounter) {
+    const showZoomCounter = Boolean(imgZoom?.galleryMode && showNav && $('modal-img-zoom')?.style.display === 'flex');
+    zoomCounter.style.display = showZoomCounter ? 'inline-flex' : 'none';
+    if (showZoomCounter) zoomCounter.textContent = `${idx + 1} / ${total}`;
+  }
+}
+
+function openViewerModal(artId, opts = {}) {
   const art = state.gallery.find((a) => a.id === artId);
   if (!art) return;
   state.viewingArtId = art.id;
   $('viewer-title').textContent = art.ocName ? `${art.ocName} · 作品详情` : '作品详情';
   const viewerImg = $('viewer-img');
-  viewerImg.src = art.imageDataUrl;
+  const slideDir = Number(opts.slideDir) || 0;
+  if (slideDir !== 0 && viewerImg) {
+    viewerImg.style.transition = 'none';
+    viewerImg.style.transform = `translate3d(${slideDir > 0 ? 36 : -36}px, 0, 0)`;
+    viewerImg.style.opacity = '0.35';
+    viewerImg.src = art.imageDataUrl;
+    requestAnimationFrame(() => {
+      viewerImg.style.transition = 'transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 190ms ease-out';
+      viewerImg.style.transform = 'translate3d(0, 0, 0)';
+      viewerImg.style.opacity = '1';
+    });
+  } else if (viewerImg) {
+    viewerImg.style.transition = 'none';
+    viewerImg.style.transform = 'translate3d(0, 0, 0)';
+    viewerImg.style.opacity = '1';
+    viewerImg.src = art.imageDataUrl;
+  }
   const durText = formatGenerationDuration(art.durationMs);
   $('viewer-meta').innerHTML = [
     `<span class="meta-tag">${art.engine === 'comfy' ? '本地 ComfyUI' : 'NovelAI'}</span>`,
@@ -1786,6 +1825,145 @@ function openViewerModal(artId) {
   }
   $('viewer-prompt').textContent = art.positivePrompt || '';
   $('modal-viewer').style.display = 'flex';
+  updateViewerNavUI();
+}
+
+function navigateViewerGallery(step, opts = {}) {
+  const total = state.gallery.length;
+  if (total <= 1) return false;
+  const idx = state.gallery.findIndex((a) => a.id === state.viewingArtId);
+  if (idx < 0) return false;
+  const nextIdx = idx + step;
+  if (nextIdx < 0) {
+    if (!opts.silentEdge) showToast('已经是第一张了', 1400);
+    return false;
+  }
+  if (nextIdx >= total) {
+    if (!opts.silentEdge) showToast('已经是最后一张了', 1400);
+    return false;
+  }
+  const nextArt = state.gallery[nextIdx];
+  openViewerModal(nextArt.id, { slideDir: step > 0 ? 1 : -1 });
+  if (opts.syncZoom && $('modal-img-zoom')?.style.display === 'flex') {
+    const zoomImg = $('img-zoom-target');
+    if (zoomImg) {
+      imgZoom.scale = 1;
+      imgZoom.tx = 0;
+      imgZoom.ty = 0;
+      zoomImg.style.transition = 'none';
+      zoomImg.style.transform = `translate3d(${step > 0 ? 44 : -44}px, 0, 0) scale(1)`;
+      zoomImg.style.opacity = '0.35';
+      zoomImg.src = nextArt.imageDataUrl;
+      const pctEl = $('btn-img-zoom-reset');
+      if (pctEl) pctEl.textContent = '100%';
+      requestAnimationFrame(() => {
+        zoomImg.style.transition = 'transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 190ms ease-out';
+        zoomImg.style.transform = 'translate3d(0, 0, 0) scale(1)';
+        zoomImg.style.opacity = '1';
+      });
+    }
+    updateViewerNavUI();
+  }
+  return true;
+}
+
+function bindViewerSwipeEvents() {
+  const modal = $('modal-viewer');
+  const box = $('viewer-img-box');
+  const img = $('viewer-img');
+  if (!modal || !box || !img) return;
+
+  $('btn-viewer-prev')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    navigateViewerGallery(-1);
+  });
+  $('btn-viewer-next')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    navigateViewerGallery(1);
+  });
+
+  const body = modal.querySelector('.modal-body') || box;
+  let startX = 0;
+  let startY = 0;
+  let startAt = 0;
+  let locked = ''; // '' | 'h' | 'v'
+  let lastDx = 0;
+
+  const resetImgPos = (smooth = true) => {
+    img.style.transition = smooth ? 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out' : 'none';
+    img.style.transform = 'translate3d(0, 0, 0)';
+    img.style.opacity = '1';
+  };
+
+  body.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1 || state.gallery.length <= 1) {
+      locked = '';
+      return;
+    }
+    if (e.target.closest?.('.viewer-prompt, .viewer-nav-btn, button')) {
+      locked = '';
+      return;
+    }
+    const t = e.touches[0];
+    startX = t.clientX;
+    startY = t.clientY;
+    startAt = Date.now();
+    locked = '';
+    lastDx = 0;
+  }, { passive: true });
+
+  body.addEventListener('touchmove', (e) => {
+    if (e.touches.length !== 1 || !startAt || state.gallery.length <= 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - startX;
+    const dy = t.clientY - startY;
+    if (!locked) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      if (Math.abs(dx) > Math.abs(dy) * 1.2) {
+        locked = 'h';
+      } else {
+        locked = 'v';
+        return;
+      }
+    }
+    if (locked !== 'h') return;
+    e.preventDefault();
+    lastDx = dx;
+    const idx = state.gallery.findIndex((a) => a.id === state.viewingArtId);
+    const atEdge = (dx > 0 && idx <= 0) || (dx < 0 && idx >= state.gallery.length - 1);
+    const damp = atEdge ? 0.28 : 0.85;
+    const moveX = dx * damp;
+    const fade = atEdge ? 1 : Math.max(0.55, 1 - Math.abs(dx) / 420);
+    img.style.transition = 'none';
+    img.style.transform = `translate3d(${moveX.toFixed(1)}px, 0, 0)`;
+    img.style.opacity = fade.toFixed(3);
+  }, { passive: false });
+
+  const finishSwipe = () => {
+    if (locked === 'h') {
+      viewerSuppressClickUntil = Date.now() + 320;
+      const elapsed = Date.now() - startAt;
+      const triggered = Math.abs(lastDx) >= 48 || (Math.abs(lastDx) >= 24 && elapsed < 240);
+      if (triggered) {
+        const step = lastDx < 0 ? 1 : -1;
+        const moved = navigateViewerGallery(step);
+        if (!moved) resetImgPos(true);
+      } else {
+        resetImgPos(true);
+      }
+    }
+    startAt = 0;
+    locked = '';
+    lastDx = 0;
+  };
+
+  body.addEventListener('touchend', finishSwipe);
+  body.addEventListener('touchcancel', () => {
+    if (locked === 'h') resetImgPos(true);
+    startAt = 0;
+    locked = '';
+    lastDx = 0;
+  });
 }
 
 async function persistSettings() {
@@ -10017,6 +10195,10 @@ const imgZoom = {
   pinchBaseTy: 0,
   lastTapAt: 0,
   moved: false,
+  galleryMode: false,
+  swipeStartAt: 0,
+  swipeDx: 0,
+  swipingGallery: false,
 };
 
 function clampZoomTranslate() {
@@ -10072,19 +10254,25 @@ function resetImageZoom(smooth = false) {
   applyImageZoomTransform(smooth);
 }
 
-function openImageZoomModal(imgSrc) {
+function openImageZoomModal(imgSrc, opts = {}) {
   if (!imgSrc) return;
   const modal = $('modal-img-zoom');
   const img = $('img-zoom-target');
   if (!modal || !img) return;
+  imgZoom.galleryMode = Boolean(opts.galleryMode);
+  img.style.opacity = '1';
   img.src = imgSrc;
   resetImageZoom(false);
   modal.style.display = 'flex';
+  updateViewerNavUI();
 }
 
 function closeImageZoomModal() {
   const modal = $('modal-img-zoom');
   if (modal) modal.style.display = 'none';
+  imgZoom.galleryMode = false;
+  imgZoom.swipingGallery = false;
+  updateViewerNavUI();
 }
 
 function bindImageZoomEvents() {
@@ -10122,6 +10310,9 @@ function bindImageZoomEvents() {
       imgZoom.dragStartY = t.clientY;
       imgZoom.dragBaseTx = imgZoom.tx;
       imgZoom.dragBaseTy = imgZoom.ty;
+      imgZoom.swipeStartAt = Date.now();
+      imgZoom.swipeDx = 0;
+      imgZoom.swipingGallery = false;
     }
   }, { passive: false });
 
@@ -10129,6 +10320,7 @@ function bindImageZoomEvents() {
     if (e.touches.length === 2) {
       e.preventDefault();
       imgZoom.moved = true;
+      imgZoom.swipingGallery = false;
       const [a, b] = e.touches;
       const dist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY) || 1;
       const midX = (a.clientX + b.clientX) / 2;
@@ -10151,12 +10343,50 @@ function bindImageZoomEvents() {
       imgZoom.tx = imgZoom.dragBaseTx + dx;
       imgZoom.ty = imgZoom.dragBaseTy + dy;
       applyImageZoomTransform(false);
+    } else if (e.touches.length === 1 && imgZoom.dragging && imgZoom.galleryMode && state.gallery.length > 1) {
+      const t = e.touches[0];
+      const dx = t.clientX - imgZoom.dragStartX;
+      const dy = t.clientY - imgZoom.dragStartY;
+      if (!imgZoom.swipingGallery && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        imgZoom.swipingGallery = true;
+        imgZoom.moved = true;
+      }
+      if (imgZoom.swipingGallery) {
+        e.preventDefault();
+        imgZoom.swipeDx = dx;
+        const idx = state.gallery.findIndex((a) => a.id === state.viewingArtId);
+        const atEdge = (dx > 0 && idx <= 0) || (dx < 0 && idx >= state.gallery.length - 1);
+        const damp = atEdge ? 0.28 : 0.85;
+        const zoomImg = $('img-zoom-target');
+        if (zoomImg) {
+          zoomImg.style.transition = 'none';
+          zoomImg.style.transform = `translate3d(${(dx * damp).toFixed(1)}px, 0, 0) scale(1)`;
+          zoomImg.style.opacity = atEdge ? '1' : Math.max(0.55, 1 - Math.abs(dx) / 460).toFixed(3);
+        }
+      }
     }
   }, { passive: false });
 
   stage.addEventListener('touchend', (e) => {
     if (e.touches.length === 0) {
       imgZoom.dragging = false;
+      if (imgZoom.swipingGallery) {
+        const dx = imgZoom.swipeDx;
+        const elapsed = Date.now() - imgZoom.swipeStartAt;
+        imgZoom.swipingGallery = false;
+        imgZoom.swipeDx = 0;
+        const triggered = Math.abs(dx) >= 48 || (Math.abs(dx) >= 24 && elapsed < 240);
+        const moved = triggered ? navigateViewerGallery(dx < 0 ? 1 : -1, { syncZoom: true }) : false;
+        if (!moved) {
+          const zoomImg = $('img-zoom-target');
+          if (zoomImg) {
+            zoomImg.style.transition = 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out';
+            zoomImg.style.transform = 'translate3d(0, 0, 0) scale(1)';
+            zoomImg.style.opacity = '1';
+          }
+        }
+        return;
+      }
       if (!imgZoom.moved && e.changedTouches.length === 1) {
         const now = Date.now();
         const t = e.changedTouches[0];
@@ -10207,14 +10437,27 @@ function bindImageZoomEvents() {
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && $('modal-img-zoom')?.style.display === 'flex') closeImageZoomModal();
+    const zoomOpen = $('modal-img-zoom')?.style.display === 'flex';
+    const viewerOpen = $('modal-viewer')?.style.display === 'flex';
+    if (e.key === 'Escape' && zoomOpen) {
+      closeImageZoomModal();
+    } else if (e.key === 'ArrowLeft' && (viewerOpen || (zoomOpen && imgZoom.galleryMode))) {
+      e.preventDefault();
+      navigateViewerGallery(-1, { syncZoom: zoomOpen && imgZoom.galleryMode });
+    } else if (e.key === 'ArrowRight' && (viewerOpen || (zoomOpen && imgZoom.galleryMode))) {
+      e.preventDefault();
+      navigateViewerGallery(1, { syncZoom: zoomOpen && imgZoom.galleryMode });
+    }
   });
+
+  bindViewerSwipeEvents();
 
   // 全站主要图片点击直接进入放大查看
   ['viewer-img', 'site-detail-img', 'ref-preview-img', 'incoming-share-img'].forEach((id) => {
     $(id)?.addEventListener('click', (e) => {
+      if (id === 'viewer-img' && Date.now() < viewerSuppressClickUntil) return;
       const s = e.currentTarget?.src;
-      if (s) openImageZoomModal(s);
+      if (s) openImageZoomModal(s, { galleryMode: id === 'viewer-img' });
     });
   });
 

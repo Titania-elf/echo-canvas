@@ -1472,8 +1472,11 @@
         </div>
       </div>
       <div class="modal-body">
-        <div class="viewer-img-box">
-          <img id="viewer-img" alt="作品大图" />
+        <div class="viewer-img-box" id="viewer-img-box">
+          <img id="viewer-img" alt="作品大图" draggable="false" />
+          <button type="button" class="viewer-nav-btn prev" id="btn-viewer-prev" aria-label="上一张" style="display:none;">‹</button>
+          <button type="button" class="viewer-nav-btn next" id="btn-viewer-next" aria-label="下一张" style="display:none;">›</button>
+          <span class="viewer-index-pill" id="viewer-index-pill" style="display:none;"></span>
         </div>
         <div class="viewer-meta" id="viewer-meta"></div>
         <div class="viewer-prompt-box">
@@ -2130,6 +2133,7 @@
 
     <!-- 全屏自由缩放看图灯箱 -->
   <div class="img-zoom-overlay" id="modal-img-zoom" style="display:none;" role="dialog" aria-label="图片放大查看">
+    <span class="img-zoom-counter" id="img-zoom-counter" style="display:none;"></span>
     <button type="button" class="img-zoom-close" id="btn-img-zoom-close" aria-label="关闭放大查看">✕</button>
     <div class="img-zoom-stage" id="img-zoom-stage">
       <img id="img-zoom-target" alt="放大查看" draggable="false" />
