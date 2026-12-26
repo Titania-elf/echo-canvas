@@ -2046,11 +2046,188 @@ function renderWorkshopSelectors() {
   }
 }
 
-function extractPromptFromReply(text) {
+function cleanWorkshopPromptTitle(line) {
+  let s = String(line || '').trim();
+  if (!s) return '';
+  s = s.replace(/^#{1,6}\s+/, '').replace(/^[-*•>]+\s+/, '');
+  s = s.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1').replace(/`([^`]+)`/g, '$1');
+  s = s.replace(/^[【\[]\s*/, '').replace(/\s*[】\]]$/, '').replace(/[:：\-—·\s]+$/, '').trim();
+  if (!s) return '';
+  if (s.length > 48) {
+    if (/[。！？]$/.test(s) && !/^(?:图|画面|图片|方案|版本|场景|分镜|构图|造型|镜头|提示词|第|Prompt|Image|Scene|Option|Version|Shot)/i.test(s)) {
+      return '';
+    }
+    s = s.slice(0, 46).trim() + '…';
+  }
+  return s;
+}
+
+function isWorkshopNegativeLabel(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  return /(?:^|[\s:：\-—·【\[（(])(?:negative(?:\s+prompt)?|neg(?:\s+prompt)?|反向提示词|负面提示词|负向提示词|反向词|避坑词)(?:[\s:：\-—·】\]）)]|$)/i.test(s);
+}
+
+function isWorkshopGenericPositiveLabel(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  return /^(?:positive(?:\s+prompt)?|pos(?:\s+prompt)?|正向提示词|正面提示词|正提示词|提示词|prompt|tags?|json|moss(?:\s*json)?)$/i.test(s);
+}
+
+function splitWorkshopInlinePosNeg(body) {
+  const text = String(body || '').trim();
+  if (!text) return { prompt: '', negativePrompt: '' };
+  const negMatch = text.match(/(?:^|\n)\s*(?:\*\*)?(?:negative(?:\s+prompt)?|反向提示词|负面提示词|负向提示词)(?:\*\*)?\s*[:：]\s*([\s\S]+)$/i);
+  let posPart = text;
+  let negPart = '';
+  if (negMatch && typeof negMatch.index === 'number') {
+    posPart = text.slice(0, negMatch.index).trim();
+    negPart = negMatch[1].trim();
+  }
+  posPart = posPart.replace(/^(?:\*\*)?(?:positive(?:\s+prompt)?|正向提示词|正面提示词)(?:\*\*)?\s*[:：]\s*/i, '').trim();
+  return { prompt: posPart, negativePrompt: negPart };
+}
+
+function pickWorkshopTitleFromPrefix(prefix) {
+  const lines = String(prefix || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return { title: '', isNegative: false };
+  const lastRaw = lines[lines.length - 1];
+  const lastClean = cleanWorkshopPromptTitle(lastRaw);
+  if (isWorkshopNegativeLabel(lastClean) || isWorkshopNegativeLabel(lastRaw)) {
+    return { title: '', isNegative: true };
+  }
+  if (isWorkshopGenericPositiveLabel(lastClean)) {
+    if (lines.length >= 2) {
+      const prevClean = cleanWorkshopPromptTitle(lines[lines.length - 2]);
+      if (prevClean && !isWorkshopNegativeLabel(prevClean)) return { title: prevClean, isNegative: false };
+    }
+    return { title: '', isNegative: false };
+  }
+  return { title: lastClean, isNegative: false };
+}
+
+function extractStandaloneJsonObjects(raw) {
+  const out = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw[i] !== '{') continue;
+    let depth = 0, inStr = false, escaped = false, end = -1;
+    for (let j = i; j < raw.length; j += 1) {
+      const ch = raw[j];
+      if (inStr) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) { end = j + 1; break; }
+      }
+    }
+    if (end > i) {
+      const slice = raw.slice(i, end);
+      try {
+        const parsed = JSON.parse(slice);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          out.push({ start: i, end, text: slice.trim() });
+        }
+      } catch (_) {}
+      i = end - 1;
+    }
+  }
+  return out;
+}
+
+function extractPromptsFromReply(text) {
   const raw = String(text || '').trim();
-  const fence = raw.match(/```(?:[a-zA-Z0-9_-]+)?\s*\n([\s\S]*?)```/);
-  if (fence && fence[1].trim()) return fence[1].trim();
-  return raw;
+  if (!raw) return [];
+
+  // Pass 1: Fenced code blocks
+  const fenceRe = /```(?:[a-zA-Z0-9_+-]+)?[ \t]*\n([\s\S]*?)```/g;
+  const fences = [];
+  let m;
+  while ((m = fenceRe.exec(raw)) !== null) {
+    const body = String(m[1] || '').trim();
+    if (body) fences.push({ start: m.index, end: m.index + m[0].length, body });
+  }
+  if (fences.length >= 1) {
+    const items = [];
+    let lastEnd = 0;
+    for (const f of fences) {
+      const meta = pickWorkshopTitleFromPrefix(raw.slice(lastEnd, f.start));
+      lastEnd = f.end;
+      const bodyStartsNeg = /^(?:negative(?:\s+prompt)?|反向提示词|负面提示词|负向提示词)\s*[:：]/i.test(f.body);
+      if ((meta.isNegative || bodyStartsNeg) && items.length > 0) {
+        const negText = f.body.replace(/^(?:negative(?:\s+prompt)?|反向提示词|负面提示词|负向提示词)\s*[:：]\s*/i, '').trim();
+        if (negText) {
+          const prev = items[items.length - 1];
+          prev.negativePrompt = prev.negativePrompt ? `${prev.negativePrompt}, ${negText}` : negText;
+        }
+        continue;
+      }
+      const split = splitWorkshopInlinePosNeg(f.body);
+      if (!split.prompt && split.negativePrompt && items.length > 0) {
+        const prev = items[items.length - 1];
+        prev.negativePrompt = prev.negativePrompt ? `${prev.negativePrompt}, ${split.negativePrompt}` : split.negativePrompt;
+        continue;
+      }
+      items.push({ title: meta.title, prompt: split.prompt || f.body, negativePrompt: split.negativePrompt || '' });
+    }
+    if (items.length >= 1) {
+      return items.map((it, idx) => ({
+        title: it.title || `提示词 ${idx + 1}`,
+        prompt: it.prompt,
+        negativePrompt: it.negativePrompt || '',
+      }));
+    }
+  }
+
+  // Pass 2: Multiple standalone JSON objects
+  const jsonObjs = extractStandaloneJsonObjects(raw);
+  if (jsonObjs.length >= 2) {
+    let lastEnd = 0;
+    return jsonObjs.map((obj, idx) => {
+      const meta = pickWorkshopTitleFromPrefix(raw.slice(lastEnd, obj.start));
+      lastEnd = obj.end;
+      return { title: meta.title || `提示词 ${idx + 1}`, prompt: obj.text, negativePrompt: '' };
+    });
+  }
+
+  // Pass 3: Unfenced multi-section headers (图1 / 方案一 / 场景2 / Prompt 1 ...)
+  const sectionRe = /^(?:\s*(?:#{1,6}\s+|[-*•]\s+)?(?:\*\*|【|\[)?(?:(?:图|画面|图片|方案|版本|场景|分镜|构图|造型|镜头|提示词|Prompt|Image|Scene|Option|Version|Shot|Variation)\s*[#＃第]?\s*(?:\d+|[一二三四五六七八九十]+)|第\s*(?:\d+|[一二三四五六七八九十]+)\s*(?:张|幅|图|组|个|套|版|幕))[^\n]*)$/gim;
+  const headers = [];
+  let hm;
+  while ((hm = sectionRe.exec(raw)) !== null) {
+    headers.push({ start: hm.index, end: hm.index + hm[0].length, line: hm[0] });
+  }
+  if (headers.length >= 2) {
+    const sections = [];
+    for (let i = 0; i < headers.length; i += 1) {
+      const h = headers[i];
+      const nextStart = i + 1 < headers.length ? headers[i + 1].start : raw.length;
+      const body = raw.slice(h.end, nextStart).trim();
+      if (body.replace(/\s+/g, '').length < 16) continue;
+      const split = splitWorkshopInlinePosNeg(body);
+      if (!split.prompt) continue;
+      sections.push({
+        title: cleanWorkshopPromptTitle(h.line) || `提示词 ${sections.length + 1}`,
+        prompt: split.prompt,
+        negativePrompt: split.negativePrompt || '',
+      });
+    }
+    if (sections.length >= 2) return sections;
+  }
+
+  const single = splitWorkshopInlinePosNeg(raw);
+  return [{ title: '', prompt: single.prompt || raw, negativePrompt: single.negativePrompt || '' }];
+}
+
+function extractPromptFromReply(text) {
+  const items = extractPromptsFromReply(text);
+  if (items.length && items[0].prompt) return items[0].prompt;
+  return String(text || '').trim();
 }
 
 function buildWorkshopAtelierHeroHtml() {
@@ -2123,29 +2300,65 @@ function buildWorkshopAtelierHeroHtml() {
     </div>`;
 }
 
-function applyWorkshopReplyToStudio(msg, autoGenerate = false) {
+function copyWorkshopText(text, toastMsg = '已复制提示词') {
+  const clean = String(text || '').trim();
+  if (!clean) {
+    showToast('没有可复制的内容');
+    return;
+  }
+  rememberAppCopiedText(clean);
+  const fallbackCopy = () => {
+    const ta = document.createElement('textarea');
+    ta.value = clean;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    showToast(toastMsg);
+  };
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(clean).then(() => showToast(toastMsg)).catch(fallbackCopy);
+  } else {
+    fallbackCopy();
+  }
+}
+
+function applyWorkshopReplyToStudio(msg, autoGenerate = false, promptItem = null) {
   if (!msg) return;
-  const prompt = extractPromptFromReply(msg.text);
+  const targetItem = promptItem || extractPromptsFromReply(msg.text)[0] || null;
+  const prompt = (targetItem?.prompt || extractPromptFromReply(msg.text) || '').trim();
+  const negPrompt = (targetItem?.negativePrompt || '').trim();
   if (!prompt) {
     showToast('没有检测到有效的提示词内容');
     return;
   }
   $('input-scene-tags').value = prompt;
+  if (negPrompt && $('input-neg-prompt')) {
+    $('input-neg-prompt').value = negPrompt;
+  }
   if (msg.fusedOc) {
     clearStudioOCs();
     renderStudioOCs();
   }
   updatePromptPreview();
   switchTab('studio');
+  const cardTag = promptItem?.title ? `「${promptItem.title}」` : '';
+  const negTag = negPrompt ? '（含反向词）' : '';
   if (autoGenerate) {
     if (state.isGenerating) {
-      showToast('已填入完整提示词，当前有生图任务进行中', 3000);
+      showToast(`已填入${cardTag || '提示词'}${negTag}，当前有生图任务进行中`, 3000);
     } else {
-      showToast(msg.fusedOc ? '已携融合提示词开始绘制（未重复叠加角色词）' : '已填入提示词并开始绘制');
+      showToast(msg.fusedOc
+        ? `已携${cardTag}融合提示词开始绘制${negTag}`
+        : `已填入${cardTag || '提示词'}并开始绘制${negTag}`);
       handleGenerate();
     }
   } else {
-    showToast(msg.fusedOc ? '已作为完整提示词填入创作页（未重复叠加角色词）' : '已填入创作页，可直接点绘制');
+    showToast(msg.fusedOc
+      ? `已将${cardTag || '融合提示词'}填入创作页${negTag}`
+      : `已将${cardTag || '提示词'}填入创作页${negTag}，可直接点绘制`);
   }
 }
 
@@ -2219,13 +2432,46 @@ function renderWorkshopMessages({ keepScroll = false } = {}) {
       ? `<div class="ws-msg-notice ${m.error ? 'err' : ''}">${escapeHtml(m.error ? `中途异常：${m.errorText || '连接中断'}` : '已手动停止生成')}</div>`
       : '';
 
+    let cardsHtml = '';
     let actionsHtml = '';
     if (m.role === 'assistant' && !m.pending) {
+      const hasValidText = Boolean(m.text && !(m.error && !m.text));
+      const extractedItems = hasValidText ? extractPromptsFromReply(m.text) : [];
+      const isMulti = extractedItems.length >= 2;
+      if (isMulti) {
+        cardsHtml = `
+          <div class="ws-prompt-cards">
+            <div class="ws-prompt-cards-head">
+              <span class="ws-prompt-cards-badge">已识别 ${extractedItems.length} 组提示词</span>
+              <span class="ws-prompt-cards-tip">可按条复制、填入或直接生图</span>
+            </div>
+            ${extractedItems.map((item, cIdx) => {
+              const titleText = item.title || `提示词 ${cIdx + 1}`;
+              const negPill = item.negativePrompt ? '<span class="ws-prompt-card-neg">含反向词</span>' : '';
+              return `
+                <div class="ws-prompt-card">
+                  <div class="ws-prompt-card-head">
+                    <span class="ws-prompt-card-num">#${cIdx + 1}</span>
+                    <span class="ws-prompt-card-title">${escapeHtml(titleText)}</span>
+                    ${negPill}
+                  </div>
+                  <div class="ws-prompt-card-preview">${escapeHtml(item.prompt)}</div>
+                  <div class="ws-prompt-card-actions">
+                    <button type="button" class="ws-msg-btn" data-ws-card-copy="${idx}:${cIdx}">复制</button>
+                    <button type="button" class="ws-msg-btn primary" data-ws-card-apply="${idx}:${cIdx}">填入绘境</button>
+                    <button type="button" class="ws-msg-btn gen" data-ws-card-gen="${idx}:${cIdx}">直接生图</button>
+                  </div>
+                </div>`;
+            }).join('')}
+          </div>`;
+      }
       const btns = [];
-      if (m.text && !(m.error && !m.text)) {
+      if (hasValidText && !isMulti) {
         btns.push(`<button type="button" class="ws-msg-btn" data-ws-copy="${idx}">复制</button>`);
         btns.push(`<button type="button" class="ws-msg-btn primary" data-ws-apply="${idx}">填入绘境</button>`);
         btns.push(`<button type="button" class="ws-msg-btn gen" data-ws-gen="${idx}">直接生图</button>`);
+      } else if (hasValidText && isMulti) {
+        btns.push(`<button type="button" class="ws-msg-btn" data-ws-copy-full="${idx}">复制全文</button>`);
       }
       if (m.error || m.stopped) {
         btns.push(`<button type="button" class="ws-msg-btn retry" data-ws-retry="${idx}">重新发起</button>`);
@@ -2241,6 +2487,7 @@ function renderWorkshopMessages({ keepScroll = false } = {}) {
         ${thinkHtml}
         ${bubbleHtml}
         ${noticeHtml}
+        ${cardsHtml}
         ${actionsHtml}
       </div>`;
   }).join('');
@@ -2259,19 +2506,15 @@ function renderWorkshopMessages({ keepScroll = false } = {}) {
     btn.addEventListener('click', () => {
       const m = state.workshopMessages[Number(btn.dataset.wsCopy)];
       if (!m) return;
-      const clean = extractPromptFromReply(m.text);
-      rememberAppCopiedText(clean);
-      navigator.clipboard?.writeText(clean).then(() => showToast('已复制提示词')).catch(() => {
-        const ta = document.createElement('textarea');
-        ta.value = clean;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-        showToast('已复制提示词');
-      });
+      copyWorkshopText(extractPromptFromReply(m.text), '已复制提示词');
+    });
+  });
+
+  box.querySelectorAll('[data-ws-copy-full]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = state.workshopMessages[Number(btn.dataset.wsCopyFull)];
+      if (!m) return;
+      copyWorkshopText(m.text, '已复制完整回复');
     });
   });
 
@@ -2281,6 +2524,39 @@ function renderWorkshopMessages({ keepScroll = false } = {}) {
 
   box.querySelectorAll('[data-ws-gen]').forEach((btn) => {
     btn.addEventListener('click', () => applyWorkshopReplyToStudio(state.workshopMessages[Number(btn.dataset.wsGen)], true));
+  });
+
+  const resolveCardItem = (token) => {
+    const [mStr, cStr] = String(token || '').split(':');
+    const m = state.workshopMessages[Number(mStr)];
+    if (!m) return null;
+    const item = extractPromptsFromReply(m.text)[Number(cStr)];
+    return item ? { m, item } : null;
+  };
+
+  box.querySelectorAll('[data-ws-card-copy]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const hit = resolveCardItem(btn.dataset.wsCardCopy);
+      if (!hit) return;
+      const label = hit.item.title ? `已复制「${hit.item.title}」` : '已复制该组提示词';
+      copyWorkshopText(hit.item.prompt, label);
+    });
+  });
+
+  box.querySelectorAll('[data-ws-card-apply]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const hit = resolveCardItem(btn.dataset.wsCardApply);
+      if (!hit) return;
+      applyWorkshopReplyToStudio(hit.m, false, hit.item);
+    });
+  });
+
+  box.querySelectorAll('[data-ws-card-gen]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const hit = resolveCardItem(btn.dataset.wsCardGen);
+      if (!hit) return;
+      applyWorkshopReplyToStudio(hit.m, true, hit.item);
+    });
   });
 
   box.querySelectorAll('[data-ws-retry]').forEach((btn) => {
